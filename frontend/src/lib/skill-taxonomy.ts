@@ -1366,7 +1366,42 @@ export const ROLE_SKILL_MAP: Record<string, string[]> = {
   ],
   "financial analyst": [
     "financial analysis", "excel", "sql", "power bi", "bloomberg",
-    "modelling", "valuation",
+    "modelling", "valuation", "finance analyst", "investment analysis",
+    "financial reporting", "budgeting", "forecasting", "variance analysis",
+    "fp&a", "financial planning", "treasury", "cost analysis",
+  ],
+  "finance analyst": [
+    "financial analyst", "financial analysis", "excel", "sql", "power bi",
+    "modelling", "valuation", "financial reporting", "budgeting",
+    "forecasting", "fp&a", "finance", "accounting",
+  ],
+  "financial planning analyst": [
+    "fp&a", "financial planning", "budgeting", "forecasting", "excel",
+    "power bi", "financial analyst", "variance analysis", "reporting",
+  ],
+  "fp&a analyst": [
+    "fp&a", "financial planning", "financial analyst", "budgeting",
+    "forecasting", "excel", "financial modelling", "variance analysis",
+  ],
+  "finance executive": [
+    "finance", "financial analysis", "excel", "accounting", "tally",
+    "gst", "tds", "financial reporting", "accounts", "bookkeeping",
+  ],
+  "finance associate": [
+    "finance", "financial analysis", "excel", "accounting",
+    "financial reporting", "budgeting", "reconciliation",
+  ],
+  "finance and operations": [
+    "finance", "operations", "financial analysis", "excel",
+    "financial reporting", "accounts", "procurement", "erp", "sap",
+  ],
+  "finance operations": [
+    "finance", "operations", "accounts", "financial reporting",
+    "reconciliation", "erp", "excel", "billing",
+  ],
+  "financial controller": [
+    "financial reporting", "accounting", "excel", "audit", "ifrs",
+    "tax", "ca", "financial analyst", "balance sheet", "p&l",
   ],
   "quantitative developer": [
     "python", "c++", "quantitative finance", "algorithms", "trading",
@@ -1453,7 +1488,8 @@ export const ROLE_SKILL_MAP: Record<string, string[]> = {
   ],
   "finance manager": [
     "finance", "financial reporting", "budgeting", "excel",
-    "erp", "sap", "forecasting",
+    "erp", "sap", "forecasting", "financial analysis", "p&l",
+    "financial analyst", "accounting", "finance executive",
   ],
   "investment analyst": [
     "financial modelling", "valuation", "excel", "bloomberg",
@@ -1496,13 +1532,32 @@ export const ROLE_SKILL_MAP: Record<string, string[]> = {
  * Expands a search query into a set of related terms using the skill taxonomy.
  * Example: "frontend developer" → ["react", "vue", "angular", "html", "css", ...]
  */
+/**
+ * Generic job role suffix words that are too broad to use as standalone title matchers.
+ * For example, "designer" alone matches "interior designer", "fashion designer", etc.
+ * when the user is searching for "UI/UX designer".  We block these from becoming
+ * independent search terms or title-match tokens for multi-word queries.
+ */
+export const GENERIC_ROLE_SUFFIXES = new Set([
+  'analyst', 'designer', 'manager', 'engineer', 'developer', 'consultant',
+  'executive', 'specialist', 'coordinator', 'associate', 'director', 'officer',
+  'researcher', 'writer', 'editor', 'creator', 'producer', 'strategist',
+  'architect', 'programmer', 'administrator', 'advisor', 'lead', 'head',
+  'intern', 'trainee', 'representative', 'assistant', 'recruiter', 'planner',
+])
+
 export function expandSearchQuery(query: string): string[] {
   const normalized = query.toLowerCase().trim()
   const terms = new Set<string>([normalized])
 
-  // Add individual words from the query (skip very short noise words)
-  normalized.split(/\s+/).forEach((word) => {
-    if (word.length > 2) terms.add(word)
+  // Add individual words from the query (skip very short noise words).
+  // For multi-word queries, also skip generic role suffixes to avoid false positives.
+  // E.g., "designer" from "ui/ux designer" must not match "interior designer" titles.
+  const queryWords = normalized.split(/\s+/)
+  queryWords.forEach((word) => {
+    if (word.length > 2 && (queryWords.length === 1 || !GENERIC_ROLE_SUFFIXES.has(word))) {
+      terms.add(word)
+    }
   })
 
   // Direct match: exact role or role contains/is contained by the query
@@ -1530,4 +1585,150 @@ export function expandSearchQuery(query: string): string[] {
 
   // Limit to 30 terms to keep DB queries manageable
   return cleaned.slice(0, 30)
+}
+
+/**
+ * Query synonym map — maps a search phrase to alternative phrasings
+ * so all variants are searched in parallel.
+ *
+ * Keep entries focused: 3–5 high-quality synonyms per query.
+ */
+export const QUERY_SYNONYMS: Record<string, string[]> = {
+  // ── Finance ───────────────────────────────────────────────────────────────
+  "financial analyst": ["finance analyst", "investment analyst", "fp&a analyst", "financial planning analyst"],
+  "finance analyst": ["financial analyst", "investment analyst", "fp&a analyst"],
+  "finance": ["financial", "accounts", "accounting", "finance manager"],
+  "finance manager": ["financial manager", "finance head", "accounts manager", "financial controller"],
+  "finance and operations": ["finance operations", "finance executive", "operations finance", "finance analyst"],
+  "finance jobs": ["finance analyst", "financial analyst", "accounts", "finance executive", "finance manager"],
+  "investment analyst": ["financial analyst", "equity analyst", "research analyst", "portfolio analyst"],
+  "financial controller": ["finance controller", "financial analyst", "finance manager"],
+  "accounting": ["accountant", "accounts", "finance executive", "chartered accountant"],
+  "accounts": ["accounting", "accountant", "finance executive", "bookkeeper"],
+
+  // ── Tech ──────────────────────────────────────────────────────────────────
+  "software engineer": ["software developer", "developer", "programmer", "software engineer"],
+  "frontend developer": ["ui developer", "react developer", "frontend engineer", "web developer"],
+  "backend developer": ["backend engineer", "server developer", "api developer", "node developer"],
+  "full stack developer": ["fullstack developer", "mern developer", "full stack engineer"],
+  "data scientist": ["data analyst", "ml engineer", "machine learning engineer", "ai engineer"],
+  "devops engineer": ["site reliability engineer", "cloud engineer", "sre", "platform engineer"],
+
+  // ── Operations ────────────────────────────────────────────────────────────
+  "operations manager": ["operations head", "ops manager", "general manager", "operations executive"],
+  "supply chain": ["logistics", "procurement", "supply chain manager", "inventory management"],
+
+  // ── HR ────────────────────────────────────────────────────────────────────
+  "human resources": ["hr", "hr manager", "hr executive", "people operations"],
+  "recruiter": ["talent acquisition", "hr recruiter", "technical recruiter"],
+
+  // ── Marketing ─────────────────────────────────────────────────────────────
+  "digital marketing": ["marketing manager", "growth marketing", "performance marketing", "seo specialist"],
+  "marketing": ["digital marketing", "marketing manager", "growth hacker", "brand manager"],
+
+  // ── Content / Creative ────────────────────────────────────────────────────
+  "content creator": ["content writer", "social media manager", "video editor", "content strategist", "influencer"],
+  "content writer": ["content creator", "copywriter", "blog writer", "content strategist"],
+  "video editor": ["content creator", "video producer", "motion designer", "videographer"],
+  "social media manager": ["content creator", "social media executive", "community manager", "digital marketing"],
+  "graphic designer": ["ui designer", "visual designer", "illustrator", "brand designer", "creative designer"],
+  "ui ux designer": ["ui designer", "ux designer", "product designer", "visual designer", "interaction designer"],
+  "ui/ux designer": ["ui designer", "ux designer", "product designer", "interaction designer", "user experience designer"],
+  "ux designer": ["ui designer", "product designer", "interaction designer", "ux researcher", "user experience designer"],
+  "ui designer": ["ux designer", "product designer", "graphic designer", "visual designer", "interaction designer"],
+
+  // ── Sales ─────────────────────────────────────────────────────────────────
+  "sales": ["sales executive", "sales manager", "business development", "account executive"],
+  "business development": ["sales manager", "bd manager", "account manager", "sales executive"],
+
+  // ── IT / General Tech ─────────────────────────────────────────────────────
+  "it support": ["help desk", "technical support", "system administrator", "network engineer"],
+  "developer": ["software developer", "software engineer", "programmer", "coder"],
+  "engineer": ["software engineer", "developer", "architect", "technical lead"],
+  "manager": ["project manager", "product manager", "engineering manager", "operations manager"],
+  "analyst": ["business analyst", "data analyst", "financial analyst", "research analyst"],
+  "executive": ["sales executive", "marketing executive", "finance executive", "hr executive"],
+}
+
+/**
+ * Splits a raw user query into individual keyword segments.
+ *
+ * Supports delimiters: comma, semicolon, pipe, forward-slash, and the word "or".
+ *
+ * Examples:
+ *   "financial analyst, data analyst"  → ["financial analyst", "data analyst"]
+ *   "finance | software engineer"      → ["finance", "software engineer"]
+ *   "react developer or node.js"       → ["react developer", "node.js"]
+ *   "financial analyst"                → ["financial analyst"]   (single query, unchanged)
+ */
+export function parseMultiKeywordQuery(query: string): string[] {
+  // Split on: comma, semicolon, pipe, or the word " or " (case-insensitive).
+  // "/" is intentionally NOT a delimiter — it appears inside compound job titles
+  // like "UI/UX designer", "B2B/B2C", "Full-Stack/Backend" and must be kept intact.
+  // Users who want to search two separate roles can use "," or "|".
+  const segments = query
+    .split(/,|;|\||\bor\b/i)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 1)
+
+  return segments.length > 0 ? segments : [query.trim().toLowerCase()]
+}
+
+/**
+ * Generates alternative query variants for a single search term.
+ * Used to run multiple keyword searches in parallel and maximize recall.
+ *
+ * Examples:
+ *   "financial analyst" →
+ *     ["financial analyst", "finance analyst", "investment analyst", "fp&a analyst", "financial planning analyst"]
+ *
+ *   "financial analyst, data analyst" →
+ *     (parsed into two segments, each expanded independently)
+ *     ["financial analyst", "finance analyst", "investment analyst", "data analyst", "data scientist", ...]
+ */
+export function generateQueryVariants(query: string): string[] {
+  // Parse multi-keyword queries first
+  const segments = parseMultiKeywordQuery(query)
+
+  const allVariants = new Set<string>()
+
+  for (const segment of segments) {
+    const normalized = segment.toLowerCase().trim()
+
+    // Always include the segment itself
+    allVariants.add(normalized)
+
+    // Direct synonym lookup
+    for (const [key, syns] of Object.entries(QUERY_SYNONYMS)) {
+      if (normalized === key || normalized.includes(key) || key.includes(normalized)) {
+        syns.forEach((s) => allVariants.add(s))
+      }
+    }
+
+    // Add significant individual words as standalone variants (5+ chars).
+    // For multi-word segments, skip generic role suffixes so "designer" from
+    // "ux designer" does not become a standalone query that matches unrelated titles.
+    const segmentWords = normalized.split(/\s+/)
+    segmentWords
+      .filter((w) => w.length >= 5 && (segmentWords.length === 1 || !GENERIC_ROLE_SUFFIXES.has(w)))
+      .forEach((w) => allVariants.add(w))
+
+    // For two-word segments, also try swapped order
+    const parts = normalized.split(/\s+/)
+    if (parts.length === 2) {
+      allVariants.add(`${parts[1]} ${parts[0]}`)
+    }
+  }
+
+  // Cap at 8 variants (more than before since we may have multiple segments)
+  return Array.from(allVariants).slice(0, 8)
+}
+
+/**
+ * Expands a SINGLE keyword segment into a broad set of related terms for DB search.
+ * Multi-keyword queries should be parsed with parseMultiKeywordQuery first, then
+ * each segment expanded individually.
+ */
+export function expandSearchQueryForSegment(segment: string): string[] {
+  return expandSearchQuery(segment)
 }

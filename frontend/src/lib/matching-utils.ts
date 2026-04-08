@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { JobMatchingService } from './job-matching'
 import { jobMatchingQueue, QUEUE_NAMES } from './queue'
 import { prisma } from './prisma'
@@ -35,13 +36,13 @@ export async function matchJobToUsers(jobId: string): Promise<{
       }
     }
 
-    // Check if job has an embedding (required for matching)
-    const jobWithEmbedding = await prisma.job.findUnique({
-      where: { id: jobId },
-      select: { embedding: true },
-    })
+    // Check if job has an embedding (required for matching).
+    // Uses raw SQL because embedding is a native vector(384) column (Unsupported in Prisma).
+    const embeddingCheck = await prisma.$queryRaw<[{ has_embedding: boolean }]>(
+      Prisma.sql`SELECT (embedding IS NOT NULL) AS has_embedding FROM "Job" WHERE id = ${jobId}`
+    )
 
-    if (!jobWithEmbedding?.embedding || jobWithEmbedding.embedding.length === 0) {
+    if (!embeddingCheck[0]?.has_embedding) {
       return {
         success: false,
         message: `Job has no embedding data: ${jobId}`,
@@ -180,18 +181,20 @@ export async function triggerMatchingForUnmatchedJobs(): Promise<{
   jobsQueued?: number
 }> {
   try {
-    // Find jobs that have embeddings but no matches
-    const unmatchedJobs = await prisma.job.findMany({
-      where: {
-        embedding: { isEmpty: false }, // Has embedding
-        status: 'active',
-        user_matches: {
-          none: {}, // No matches yet
-        },
-      },
-      select: { id: true, title: true },
-      take: 50, // Limit to prevent overwhelming the queue
-    })
+    // Find active jobs that have embeddings but no matches yet.
+    // Uses raw SQL because embedding is a native vector(384) column (Unsupported in Prisma).
+    const unmatchedJobs = await prisma.$queryRaw<Array<{ id: string; title: string | null }>>(
+      Prisma.sql`
+        SELECT j.id, j.title
+        FROM "Job" j
+        WHERE j.embedding IS NOT NULL
+          AND j.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM "JobMatch" jm WHERE jm.job_id = j.id
+          )
+        LIMIT 50
+      `
+    )
 
     if (unmatchedJobs.length === 0) {
       return {

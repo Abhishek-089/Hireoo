@@ -54,6 +54,14 @@ function SignInForm() {
   const oauthErrorMessage =
     oauthError === "OAuthAccountNotLinked"
       ? "This email is already registered with a password. Sign in with your email & password below, or use the same Google account you registered with."
+      : oauthError === "Callback"
+      ? "Google sign-in hit a temporary issue on our end. Please try again — if it keeps happening, sign in with your email and password instead."
+      : oauthError === "AccessDenied"
+      ? "Access was denied. Please make sure you allow the required permissions and try again."
+      : oauthError === "OAuthSignin" || oauthError === "OAuthCallback"
+      ? "Something went wrong connecting to Google. Please try again."
+      : oauthError === "SessionRequired"
+      ? "You need to sign in to access that page."
       : oauthError
       ? "Sign-in failed. Please try again."
       : null
@@ -194,7 +202,14 @@ function SignInForm() {
           {(oauthErrorMessage || error) && (
             <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 mb-5">
               <AlertCircle className="h-4 w-4 text-red-500 shrink-0 mt-0.5" />
-              <p className="text-xs text-red-700">{oauthErrorMessage ?? error}</p>
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-red-700">{oauthErrorMessage ?? error}</p>
+                {oauthError === "Callback" && (
+                  <p className="text-xs text-red-500">
+                    Error code: <span className="font-mono">Callback</span> — try refreshing the page first.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 

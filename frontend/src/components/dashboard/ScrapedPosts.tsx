@@ -2,23 +2,32 @@ import { ScrapedPostsClient } from "./ScrapedPostsClient"
 import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { isPublicJobTablePresent } from "@/lib/job-table-available"
 import { extractEmails } from "@/lib/utils"
 import { isDeliveryFailureOrSystemMessage } from "@/lib/email-thread-filters"
 
-export async function ScrapedPosts({ page = 1 }: { page?: number }) {
-  const session = await getServerSession(authOptions)
+export async function ScrapedPosts({
+  page = 1,
+  userId: userIdProp,
+}: {
+  page?: number
+  /** When set (e.g. job-matches page), skips a second getServerSession call. */
+  userId?: string
+}) {
+  const session = userIdProp ? null : await getServerSession(authOptions)
+  const userId = userIdProp ?? (session?.user as any)?.id
 
-  if (!session?.user?.id) {
+  if (!userId) {
     return null
   }
 
   const pageSize = 10
   const currentPage = page < 1 ? 1 : page
-  const userId = (session.user as any).id
 
   let rawPosts: any[] = []
   let rawAppliedPosts: any[] = []
   let totalCount = 0
+  const jobTableOk = await isPublicJobTablePresent(prisma)
 
   try {
     // Show ALL previously qualified unapplied posts (not just today's window).
@@ -37,28 +46,40 @@ export async function ScrapedPosts({ page = 1 }: { page?: number }) {
 
     const skip = (currentPage - 1) * pageSize
 
+    const appliedScrapedPostInclude = {
+      ...(jobTableOk ? { job: true as const } : {}),
+      applications: {
+        where: {
+          user_id: userId,
+        },
+        select: {
+          id: true,
+          sent_at: true,
+          gmail_thread_id: true,
+          hr_email: true,
+        },
+        orderBy: { sent_at: "desc" as const },
+        take: 1,
+      },
+    }
+
     const [rows, rawCount, appliedRows] = await Promise.all([
-      // Get all qualified unapplied matches — newest first (today's posts at top)
       prisma.scrapedPostMatch.findMany({
         where: baseMatchWhere,
         include: {
           scrapedPost: {
-            include: {
-              job: true
-            }
-          }
+            include: jobTableOk ? { job: true as const } : {},
+          },
         },
         orderBy: { shown_at: "desc" },
         skip,
         take: pageSize,
       }),
 
-      // Count all qualified unapplied matches
       prisma.scrapedPostMatch.count({
         where: baseMatchWhere,
       }),
 
-      // Get applied matches (no time limit; still require email in post text)
       prisma.scrapedPostMatch.findMany({
         where: {
           user_id: userId,
@@ -67,23 +88,8 @@ export async function ScrapedPosts({ page = 1 }: { page?: number }) {
         },
         include: {
           scrapedPost: {
-            include: {
-              job: true,
-              applications: {
-                where: {
-                  user_id: userId,
-                },
-                select: {
-                  id: true,
-                  sent_at: true,
-                  gmail_thread_id: true,
-                  hr_email: true,
-                },
-                orderBy: { sent_at: "desc" },
-                take: 1,
-              },
-            }
-          }
+            include: appliedScrapedPostInclude,
+          },
         },
         orderBy: { applied_at: "desc" },
         take: 20,
@@ -150,98 +156,123 @@ export async function ScrapedPosts({ page = 1 }: { page?: number }) {
     .map((post: any) => enrichPost(post))
     .filter((post: any) => post.emails.length > 0)
 
-  // Process applied posts
-  const appliedPosts = await Promise.all(
-    rawAppliedPosts.map(async (post: any) => {
-      const enriched = enrichPost(post);
-      const application = post.applications[0];
+  type ReplyRow = {
+    id: string
+    from_email: string
+    subject: string
+    body_text: string
+    received_at: Date
+    is_read: boolean
+  }
 
-      // Fetch email replies if thread_id exists
-      let replies: Array<{
-        id: string
-        from_email: string
-        subject: string
-        body_text: string
-        received_at: Date
-        is_read: boolean
-      }> = []
+  const gmailThreadIds = [
+    ...new Set(
+      rawAppliedPosts
+        .map((p: any) => p.applications[0]?.gmail_thread_id as string | undefined)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ]
 
-      if (application?.gmail_thread_id) {
-        try {
-          const emailThread = await prisma.emailThread.findUnique({
-            where: {
-              user_id_gmail_thread_id: {
-                user_id: userId,
-                gmail_thread_id: application.gmail_thread_id,
-              },
-            },
-            select: { id: true },
-          })
+  const repliesByGmailThreadId = new Map<string, ReplyRow[]>()
 
-          if (emailThread) {
-            const emailLogs = await prisma.emailLog.findMany({
-              where: {
-                user_id: userId,
-                thread_id: emailThread.id,
-                direction: 'received',
-              },
-              select: {
-                id: true,
-                from_email: true,
-                subject: true,
-                snippet: true,
-                sent_at: true,
-              },
-              orderBy: { sent_at: 'desc' },
-              take: 5,
+  if (gmailThreadIds.length > 0) {
+    try {
+      const threads = await prisma.emailThread.findMany({
+        where: { user_id: userId, gmail_thread_id: { in: gmailThreadIds } },
+        select: { id: true, gmail_thread_id: true },
+      })
+      const threadIds = threads.map((t) => t.id)
+
+      if (threadIds.length > 0) {
+        const emailLogs = await prisma.emailLog.findMany({
+          where: {
+            user_id: userId,
+            thread_id: { in: threadIds },
+            direction: 'received',
+          },
+          select: {
+            id: true,
+            thread_id: true,
+            from_email: true,
+            subject: true,
+            snippet: true,
+            sent_at: true,
+          },
+        })
+
+        const logsByThread = new Map<string, typeof emailLogs>()
+        for (const log of emailLogs) {
+          const list = logsByThread.get(log.thread_id) ?? []
+          list.push(log)
+          logsByThread.set(log.thread_id, list)
+        }
+
+        for (const t of threads) {
+          const list = (logsByThread.get(t.id) ?? []).sort(
+            (a, b) => b.sent_at.getTime() - a.sent_at.getTime()
+          )
+          const replies: ReplyRow[] = []
+          for (const log of list) {
+            if (replies.length >= 5) break
+            if (
+              isDeliveryFailureOrSystemMessage({
+                fromHeader: log.from_email || '',
+                subject: log.subject || '',
+                snippet: log.snippet || '',
+              })
+            ) {
+              continue
+            }
+            replies.push({
+              id: log.id,
+              from_email: log.from_email,
+              subject: log.subject,
+              body_text: log.snippet || '',
+              received_at: log.sent_at,
+              is_read: false,
             })
-
-            replies = emailLogs
-              .filter(
-                (log: any) =>
-                  !isDeliveryFailureOrSystemMessage({
-                    fromHeader: log.from_email || '',
-                    subject: log.subject || '',
-                    snippet: log.snippet || '',
-                  })
-              )
-              .map((log: any) => ({
-                id: log.id,
-                from_email: log.from_email,
-                subject: log.subject,
-                body_text: log.snippet || '',
-                received_at: log.sent_at,
-                is_read: false,
-              }))
           }
-        } catch (error) {
-          console.error('Error fetching email replies:', error)
+          repliesByGmailThreadId.set(t.gmail_thread_id, replies)
         }
       }
+    } catch (error) {
+      console.error('Error batch-fetching email replies:', error)
+    }
+  }
 
-      return {
-        ...enriched,
-        applied: true,
-        appliedAt: post.applied_at || application?.sent_at || null,
-        applicationId: application?.id || null,
-        hrEmail: application?.hr_email || null,
-        threadId: application?.gmail_thread_id || null,
-        replies: replies,
-        hasReplies: replies.length > 0
-      }
-    })
-  )
+  const appliedPosts = rawAppliedPosts.map((post: any) => {
+    const enriched = enrichPost(post)
+    const application = post.applications[0]
+    const gid = application?.gmail_thread_id as string | undefined
+    const replies = gid ? repliesByGmailThreadId.get(gid) ?? [] : []
+
+    return {
+      ...enriched,
+      applied: true,
+      appliedAt: post.applied_at || application?.sent_at || null,
+      applicationId: application?.id || null,
+      hrEmail: application?.hr_email || null,
+      threadId: application?.gmail_thread_id || null,
+      replies,
+      hasReplies: replies.length > 0,
+    }
+  })
 
   const totalPages = totalCount > 0 ? Math.ceil(totalCount / pageSize) : 1
   const showingFrom =
     totalCount === 0 ? 0 : (currentPage - 1) * pageSize + 1
   const showingTo = totalCount === 0 ? 0 : showingFrom + posts.length - 1
 
+  const schemaBanner = !jobTableOk
+    ? ""
+    : undefined
+
   return (
     <>
       <ScrapedPostsClient
         posts={posts}
         title="Job Matches"
+        schemaBanner={schemaBanner}
         pagination={{
           currentPage,
           totalPages,

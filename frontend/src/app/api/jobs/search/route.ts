@@ -2,16 +2,18 @@ import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { hybridJobSearch } from "@/lib/semantic-search"
+import { JobSearchLimitService } from "@/lib/job-search-limit-service"
 
 /**
  * GET /api/jobs/search?q=keyword&limit=20&offset=0&location=...&job_type=...&experience_level=...
  *
- * Hybrid semantic job search:
- *  1. Expands the query using a skill taxonomy (e.g. "frontend developer" → React, Vue, HTML …)
- *  2. Generates an OpenAI embedding for the query and uses pgvector cosine-similarity to
- *     find semantically related jobs (even when exact keywords don't match).
- *  3. Supplements with keyword-expanded SQL search for jobs that have no embeddings yet.
- *  4. Falls back gracefully to expanded keyword search if the vector search is unavailable.
+ * Hybrid semantic job search with daily rate limiting per subscription plan:
+ *   FREE    → 10 new searches / day
+ *   PREMIUM → 25 new searches / day
+ *   PRO     → 50 new searches / day
+ *
+ * Only `offset=0` (i.e. fresh queries) consume the daily quota.
+ * Pagination / "load more" requests (offset > 0) are always free.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -19,6 +21,8 @@ export async function GET(request: NextRequest) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
+
+    const userId = session.user.id as string
 
     const { searchParams } = new URL(request.url)
     const query = searchParams.get("q")?.trim()
@@ -32,6 +36,21 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Search query is required" }, { status: 400 })
     }
 
+    // Only count fresh searches (offset = 0) against the daily quota.
+    // "Load More" pagination requests don't consume quota.
+    if (offset === 0) {
+      const { allowed, info } = await JobSearchLimitService.checkAndIncrement(userId)
+      if (!allowed) {
+        return NextResponse.json(
+          {
+            error: "Daily search limit reached",
+            limitInfo: info,
+          },
+          { status: 429 }
+        )
+      }
+    }
+
     const result = await hybridJobSearch({
       query,
       limit,
@@ -41,7 +60,10 @@ export async function GET(request: NextRequest) {
       experienceLevel,
     })
 
-    return NextResponse.json(result)
+    // Attach limit info to every response so the client can update the badge
+    const limitInfo = await JobSearchLimitService.getLimitInfo(userId)
+
+    return NextResponse.json({ ...result, limitInfo })
   } catch (error) {
     console.error("Job search error:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })

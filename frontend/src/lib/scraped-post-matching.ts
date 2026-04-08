@@ -56,20 +56,49 @@ export class ScrapedPostMatchingService {
       const postText = post.text.toLowerCase()
       let matchScore = 0
 
-      // ── Skills (40% weight) — proportional to fraction of skills found ──────
-      if (user.skills && user.skills.length > 0) {
-        const matchingSkills = user.skills.filter((skill) =>
-          postText.includes(skill.toLowerCase())
-        )
-        matchScore += (matchingSkills.length / user.skills.length) * 40
+      // ── Profile completeness check ────────────────────────────────────────────
+      // When a user has not set up their profile yet (no skills AND no preferred
+      // titles), we cannot do meaningful preference matching.  Lower the pass
+      // threshold so those users still see posts that have a contactable email.
+      const hasSkillsSet = (user.skills?.length ?? 0) >= 1
+      const hasTitlesSet = (user.preferred_job_titles?.length ?? 0) >= 1
+      const isProfileConfigured = hasSkillsSet || hasTitlesSet
+      // Configured profiles use the strict threshold; sparse profiles use a lower bar.
+      const SCORE_THRESHOLD = isProfileConfigured ? 20 : 10
+
+      // ── Job/hiring signals (5 pt bonus) ───────────────────────────────────────
+      // Give a small relevance bonus to posts that are clearly about job openings.
+      const HIRING_SIGNALS = [
+        'hiring', 'we are hiring', 'now hiring', 'apply now', 'apply here',
+        'job opening', 'job opportunity', 'open position', 'vacancy', 'recruiting',
+        'recruitment', 'looking for candidates', 'immediate joiners',
+        'urgent requirement', 'urgent hiring',
+      ]
+      if (HIRING_SIGNALS.some((s) => postText.includes(s))) {
+        matchScore += 5
       }
 
-      // ── Job titles (30% weight) — proportional word-level matching ───────────
-      // Each title is split into words; partial matches get partial credit.
-      // We take the best-scoring title across all preferred titles.
-      if (user.preferred_job_titles && user.preferred_job_titles.length > 0) {
+      // ── Skills (35% weight) ───────────────────────────────────────────────────
+      // Multi-word skills use AND logic: EVERY meaningful word must appear in the post.
+      // e.g. "data analyst" requires BOTH "data" AND "analyst" to be present.
+      // Using OR (any word) was the cause of false positives — tech posts routinely
+      // mention "data" (databases, pipelines) and would incorrectly score high for a
+      // "data analyst" user even when the post is about a "full stack developer" role.
+      if (hasSkillsSet) {
+        const matchingSkills = user.skills!.filter((skill) => {
+          const skillLower = skill.toLowerCase()
+          if (!skillLower.includes(' ')) return postText.includes(skillLower)
+          const words = skillLower.split(/\s+/).filter((w) => w.length > 2)
+          // ALL words must be present (AND logic)
+          return words.every((w) => postText.includes(w))
+        })
+        matchScore += (matchingSkills.length / user.skills!.length) * 35
+      }
+
+      // ── Job titles (30% weight) — word-level, best-title wins ────────────────
+      if (hasTitlesSet) {
         let bestTitleScore = 0
-        for (const title of user.preferred_job_titles) {
+        for (const title of user.preferred_job_titles!) {
           const words = title.toLowerCase().split(/\s+/).filter((w) => w.length > 2)
           if (words.length === 0) continue
           const matched = words.filter((w) => postText.includes(w))
@@ -85,14 +114,13 @@ export class ScrapedPostMatchingService {
           postText.includes(loc.toLowerCase())
         )
         if (matchingLocations.length > 0) {
-          // Proportional: more matching locations = higher score
           matchScore += (matchingLocations.length / user.preferred_locations.length) * 15
         } else if (user.remote_work_preferred && postText.includes('remote')) {
           matchScore += 15
         }
       }
 
-      // ── Job type (10% weight) — proportional ─────────────────────────────────
+      // ── Job type (10% weight) ─────────────────────────────────────────────────
       if (user.job_types && user.job_types.length > 0) {
         const matchingTypes = user.job_types.filter((type) =>
           postText.includes(type.toLowerCase())
@@ -118,8 +146,8 @@ export class ScrapedPostMatchingService {
         return null
       }
 
-      // Small bonus for having a contactable email
-      matchScore += 5
+      // Email bonus: higher for sparse profiles so the post can still pass threshold
+      matchScore += isProfileConfigured ? 5 : 10
 
       // Round to nearest integer so the DB stores a clean number
       matchScore = Math.round(matchScore)
@@ -135,8 +163,11 @@ export class ScrapedPostMatchingService {
       }
 
       // HARD FILTER 2: post must score above the minimum threshold
-      if (matchScore < 20) {
-        console.log(`[Matching] Skipping post ${scrapedPostId} — score ${matchScore} below threshold`)
+      if (matchScore < SCORE_THRESHOLD) {
+        console.log(
+          `[Matching] Skipping post ${scrapedPostId} — score ${matchScore} below threshold ${SCORE_THRESHOLD}` +
+          (isProfileConfigured ? '' : ' (sparse profile)')
+        )
         if (!alreadyShown) {
           await prisma.scrapedPostMatch.updateMany({
             where: { user_id: userId, scraped_post_id: scrapedPostId },

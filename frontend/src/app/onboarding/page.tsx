@@ -89,7 +89,7 @@ export default function OnboardingPage() {
       setCurrentStep(currentStep + 1)
     } else {
       posthog.capture("onboarding_completed")
-      router.push("/dashboard/job-matches?from=onboarding")
+      router.push("/dashboard/job-search?from=onboarding")
     }
   }
 

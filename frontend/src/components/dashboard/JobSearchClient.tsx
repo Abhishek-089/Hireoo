@@ -1,7 +1,12 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
-import { MapPin, Briefcase, ExternalLink, Clock, Building2, ChevronDown, ChevronUp, Sparkles, Search, RefreshCw } from "lucide-react"
+import { useState, useEffect, useCallback, useRef } from "react"
+import { useRouter } from "next/navigation"
+import {
+  MapPin, Briefcase, ExternalLink, Clock, Building2,
+  ChevronDown, ChevronUp, Sparkles, Search, RefreshCw,
+  Zap, Crown, AlertTriangle, Lock, CheckCircle2,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -22,12 +27,26 @@ interface Job {
   scraped_at: string | null
 }
 
-interface SearchResult {
+interface LimitInfo {
+  current: number
+  limit: number
+  remaining: number
+  resetAt: string
+  canSearch: boolean
+  hoursUntilReset: number
+  percentageUsed: number
+  planName: string
+}
+
+interface StreamBatch {
   jobs: Job[]
   total: number
   limit: number
   offset: number
   query: string
+  searchMode: "keyword" | "semantic" | "hybrid"
+  variants?: string[]
+  limitInfo?: LimitInfo
 }
 
 interface UserPreferences {
@@ -36,12 +55,13 @@ interface UserPreferences {
   datePosted: string
 }
 
+// ── Search phases shown in loading animation ───────────────────────────────────
 const SEARCH_PHASES = [
-  "Scanning LinkedIn job postings...",
-  "Analyzing job descriptions...",
-  "Matching your experience level...",
-  "Finding the best opportunities...",
-  "Almost there...",
+  "Scanning job database...",
+  "Expanding search variants...",
+  "Running parallel searches...",
+  "Matching with AI...",
+  "Ranking results...",
 ]
 
 const EXPERIENCE_LABELS: Record<string, string> = {
@@ -52,22 +72,18 @@ const EXPERIENCE_LABELS: Record<string, string> = {
   "10+": "Lead/Architect",
 }
 
-// ─── localStorage cache helpers ───────────────────────────────────────────────
-// Persist the last search result per keyword so the user sees their previous
-// results immediately on page load while fresh results are being fetched.
-
-const CACHE_VERSION = "v1"
+// ── localStorage cache helpers ────────────────────────────────────────────────
+const CACHE_VERSION = "v2"
 
 function cacheKey(keyword: string, experienceLevel: string): string {
   return `job_search_cache_${CACHE_VERSION}_${keyword}_${experienceLevel}`
 }
 
-function loadCachedResults(keyword: string, experienceLevel: string): SearchResult | null {
+function loadCachedResults(keyword: string, experienceLevel: string): StreamBatch | null {
   try {
     const raw = localStorage.getItem(cacheKey(keyword, experienceLevel))
     if (!raw) return null
-    const parsed = JSON.parse(raw) as { result: SearchResult; savedAt: number }
-    // Discard cache entries older than 24 hours
+    const parsed = JSON.parse(raw) as { result: StreamBatch; savedAt: number }
     if (Date.now() - parsed.savedAt > 24 * 60 * 60 * 1000) {
       localStorage.removeItem(cacheKey(keyword, experienceLevel))
       return null
@@ -78,137 +94,411 @@ function loadCachedResults(keyword: string, experienceLevel: string): SearchResu
   }
 }
 
-function saveCachedResults(keyword: string, experienceLevel: string, result: SearchResult): void {
+function saveCachedResults(keyword: string, experienceLevel: string, result: StreamBatch): void {
   try {
     localStorage.setItem(
       cacheKey(keyword, experienceLevel),
       JSON.stringify({ result, savedAt: Date.now() })
     )
   } catch {
-    // localStorage might be full or unavailable — ignore silently
+    // ignore
   }
 }
-// ─────────────────────────────────────────────────────────────────────────────
 
-export function JobSearchClient({ preferences }: { preferences: UserPreferences }) {
-  const [results, setResults] = useState<SearchResult | null>(() =>
-    // Immediately restore cached results so the page never starts blank
-    loadCachedResults(preferences.jobKeyword, preferences.experienceLevel)
+// ── Search quota badge ────────────────────────────────────────────────────────
+function SearchQuotaBadge({ info }: { info: LimitInfo }) {
+  const isUnlimited = info.limit >= 50 && info.planName !== "Free"
+  const isFree = info.planName === "Free"
+  const pct = info.percentageUsed
+  const nearLimit = pct >= 80
+  const atLimit = !info.canSearch
+
+  if (isUnlimited) {
+    return (
+      <div className="flex items-center gap-1.5 text-xs text-emerald-600 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+        <Crown className="w-3.5 h-3.5" />
+        <span className="font-medium">{info.planName} — Unlimited</span>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`flex items-center gap-2 text-xs px-2.5 py-1 rounded-full border ${
+        atLimit
+          ? "bg-red-50 border-red-200 text-red-700"
+          : nearLimit
+          ? "bg-amber-50 border-amber-200 text-amber-700"
+          : "bg-blue-50 border-blue-200 text-blue-700"
+      }`}
+    >
+      {atLimit ? (
+        <Lock className="w-3.5 h-3.5 shrink-0" />
+      ) : nearLimit ? (
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      ) : (
+        <Search className="w-3.5 h-3.5 shrink-0" />
+      )}
+      <span className="font-medium">
+        {info.current}/{info.limit} searches today
+      </span>
+      {isFree && !atLimit && <span className="text-gray-400">·</span>}
+      {isFree && !atLimit && (
+        <a
+          href="/dashboard/billing"
+          className="underline underline-offset-2 font-medium text-indigo-600 hover:text-indigo-800"
+        >
+          Upgrade
+        </a>
+      )}
+    </div>
   )
+}
+
+// ── Limit exceeded wall ───────────────────────────────────────────────────────
+function LimitExceededWall({ info }: { info: LimitInfo }) {
+  const hours = info.hoursUntilReset
+  const resetLabel =
+    hours < 1 ? `${Math.round(hours * 60)} minutes` : `${Math.round(hours)} hours`
+
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center">
+      <div className="max-w-md mx-auto text-center space-y-6 p-6">
+        <div className="mx-auto w-20 h-20 rounded-full bg-amber-50 border-2 border-amber-200 flex items-center justify-center">
+          <Lock className="w-9 h-9 text-amber-500" />
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-2xl font-bold text-gray-900">Daily Limit Reached</h2>
+          <p className="text-gray-500 text-sm leading-relaxed">
+            You&apos;ve used all <strong>{info.limit} free searches</strong> for today.
+            Your quota resets in <strong>{resetLabel}</strong>.
+          </p>
+        </div>
+        <div className="grid grid-cols-3 gap-3 text-xs text-center">
+          <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 space-y-1">
+            <Zap className="w-4 h-4 mx-auto text-gray-400" />
+            <p className="font-semibold text-gray-700">Free</p>
+            <p className="text-gray-500">10 / day</p>
+          </div>
+          <div className="bg-indigo-50 border-2 border-indigo-300 rounded-xl p-3 space-y-1">
+            <Sparkles className="w-4 h-4 mx-auto text-indigo-500" />
+            <p className="font-semibold text-indigo-700">Premium</p>
+            <p className="text-indigo-600">25 / day</p>
+          </div>
+          <div className="bg-purple-50 border-2 border-purple-300 rounded-xl p-3 space-y-1">
+            <Crown className="w-4 h-4 mx-auto text-purple-500" />
+            <p className="font-semibold text-purple-700">Pro</p>
+            <p className="text-purple-600">50 / day</p>
+          </div>
+        </div>
+        <div className="space-y-3">
+          <a href="/dashboard/billing">
+            <Button className="w-full bg-indigo-600 hover:bg-indigo-700 text-white gap-2">
+              <Crown className="w-4 h-4" />
+              Upgrade to get more searches
+            </Button>
+          </a>
+          <p className="text-xs text-gray-400">Starting at ₹149/month · Cancel anytime</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Search phase indicator pill ────────────────────────────────────────────────
+function SearchPhasePill({
+  phase,
+}: {
+  phase: "idle" | "keyword" | "semantic" | "done"
+}) {
+  if (phase === "idle" || phase === "done") return null
+
+  return (
+    <div
+      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border animate-pulse ${
+        phase === "keyword"
+          ? "bg-blue-50 border-blue-200 text-blue-600"
+          : "bg-purple-50 border-purple-200 text-purple-600"
+      }`}
+    >
+      {phase === "keyword" ? (
+        <Search className="w-3 h-3" />
+      ) : (
+        <Sparkles className="w-3 h-3" />
+      )}
+      {phase === "keyword" ? "Keyword search…" : "AI matching…"}
+    </div>
+  )
+}
+
+// ── Main component ────────────────────────────────────────────────────────────
+
+export function JobSearchClient({
+  preferences,
+  fromOnboarding = false,
+}: {
+  preferences: UserPreferences
+  fromOnboarding?: boolean
+}) {
+  const router = useRouter()
+  const fromOnboardingRef = useRef(fromOnboarding)
+  fromOnboardingRef.current = fromOnboarding
+  const onboardingRedirectedRef = useRef(false)
+
+  const [results, setResults] = useState<StreamBatch | null>(() =>
+    fromOnboarding ? null : loadCachedResults(preferences.jobKeyword, preferences.experienceLevel)
+  )
+  const [limitInfo, setLimitInfo] = useState<LimitInfo | null>(null)
+  const [limitExceeded, setLimitExceeded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [searchPhase, setSearchPhase] = useState(0)
+  const [streamPhase, setStreamPhase] = useState<"idle" | "keyword" | "semantic" | "done">("idle")
+  const [showResults, setShowResults] = useState(
+    () =>
+      !fromOnboarding &&
+      loadCachedResults(preferences.jobKeyword, preferences.experienceLevel) !== null
+  )
   const [expandedJob, setExpandedJob] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [searchPhase, setSearchPhase] = useState(0)
-  const [showResults, setShowResults] = useState(
-    // If we already have cached data, show it right away without the loading animation
-    () => loadCachedResults(preferences.jobKeyword, preferences.experienceLevel) !== null
-  )
+  const [searchMode, setSearchMode] = useState<string | null>(null)
+  const [variants, setVariants] = useState<string[]>([])
+  const [aiUpdated, setAiUpdated] = useState(false)
 
-  const searchJobs = useCallback(async (offset = 0) => {
-    setError(null)
+  const esRef = useRef<EventSource | null>(null)
 
-    try {
+  const redirectToJobMatchesIfOnboarding = useCallback(() => {
+    if (!fromOnboardingRef.current || onboardingRedirectedRef.current) return
+    onboardingRedirectedRef.current = true
+    router.replace("/dashboard/job-matches")
+  }, [router])
+
+  // ── Build SSE URL ─────────────────────────────────────────────────────────
+  const buildStreamUrl = useCallback(
+    (offset = 0) => {
       const params = new URLSearchParams({
         q: preferences.jobKeyword,
         limit: "20",
         offset: offset.toString(),
       })
+      if (preferences.experienceLevel) params.set("experience_level", preferences.experienceLevel)
+      return `/api/jobs/search-stream?${params}`
+    },
+    [preferences]
+  )
 
-      if (preferences.experienceLevel) {
-        params.set("experience_level", preferences.experienceLevel)
+  // ── Core SSE search ───────────────────────────────────────────────────────
+  const streamSearch = useCallback(
+    (offset = 0, isRefresh = false) => {
+      // Close any existing connection
+      if (esRef.current) {
+        esRef.current.close()
+        esRef.current = null
       }
 
-      const response = await fetch(`/api/jobs/search?${params}`)
-      if (!response.ok) throw new Error("Search failed")
+      setError(null)
+      setAiUpdated(false)
+      setStreamPhase("keyword")
 
-      const data: SearchResult = await response.json()
-      if (offset === 0) {
-        setResults(data)
-        saveCachedResults(preferences.jobKeyword, preferences.experienceLevel, data)
-      } else {
-        setResults((prev) => {
-          const merged = prev ? { ...data, jobs: [...prev.jobs, ...data.jobs] } : data
-          saveCachedResults(preferences.jobKeyword, preferences.experienceLevel, merged)
-          return merged
-        })
-      }
-    } catch (err) {
-      setError("Failed to load jobs. Please try again.")
-      console.error("Search error:", err)
-    }
-  }, [preferences])
+      return new Promise<void>((resolve) => {
+        const es = new EventSource(buildStreamUrl(offset))
+        esRef.current = es
 
-  // On mount: if we have cached results, show them immediately and silently
-  // refresh in the background. If no cache, show the full loading animation.
+        es.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data)
+
+            if (msg.type === "error") {
+              if (msg.message === "Daily search limit reached") {
+                if (fromOnboardingRef.current) {
+                  redirectToJobMatchesIfOnboarding()
+                } else if (msg.limitInfo) {
+                  setLimitInfo(msg.limitInfo)
+                  setLimitExceeded(true)
+                }
+              } else {
+                setError(msg.message || "Search failed")
+                redirectToJobMatchesIfOnboarding()
+              }
+              es.close()
+              resolve()
+              return
+            }
+
+            if (msg.type === "status") {
+              setStreamPhase(msg.phase as "keyword" | "semantic")
+              return
+            }
+
+            if (msg.type === "results") {
+              const batch = msg as StreamBatch & { batch: number; newJobs?: Job[] }
+
+              if (batch.limitInfo) {
+                setLimitInfo(batch.limitInfo)
+                setLimitExceeded(false)
+              }
+
+              if (batch.batch === 1) {
+                // First batch — keyword results — show immediately
+                if (offset === 0) {
+                  setResults(batch)
+                  saveCachedResults(
+                    preferences.jobKeyword,
+                    preferences.experienceLevel,
+                    batch
+                  )
+                } else {
+                  setResults((prev) => {
+                    const merged = prev
+                      ? { ...batch, jobs: [...prev.jobs, ...batch.jobs] }
+                      : batch
+                    return merged
+                  })
+                }
+                if (batch.variants) setVariants(batch.variants)
+                setSearchMode(batch.searchMode)
+
+                if (isRefresh) {
+                  setRefreshing(false)
+                } else if (!fromOnboardingRef.current) {
+                  setLoading(false)
+                  setShowResults(true)
+                }
+              }
+
+              if (batch.batch === 2 && batch.jobs.length > 0) {
+                // AI-enhanced second batch — replace results with merged set
+                if (offset === 0) {
+                  setResults(batch)
+                  saveCachedResults(
+                    preferences.jobKeyword,
+                    preferences.experienceLevel,
+                    batch
+                  )
+                } else {
+                  setResults((prev) => {
+                    if (!prev) return batch
+                    const existingIds = new Set(prev.jobs.map((j) => j.id))
+                    const newJobs = batch.jobs.filter((j) => !existingIds.has(j.id))
+                    return { ...batch, jobs: [...prev.jobs, ...newJobs] }
+                  })
+                }
+                setSearchMode(batch.searchMode)
+                setAiUpdated(true)
+              }
+
+              return
+            }
+
+            if (msg.type === "done") {
+              setStreamPhase("done")
+              es.close()
+              redirectToJobMatchesIfOnboarding()
+              resolve()
+            }
+          } catch {
+            // malformed chunk — ignore
+          }
+        }
+
+        es.onerror = () => {
+          setStreamPhase("done")
+          if (!fromOnboardingRef.current) {
+            setError("Connection lost. Please try again.")
+          }
+          redirectToJobMatchesIfOnboarding()
+          es.close()
+          resolve()
+        }
+      })
+    },
+    [buildStreamUrl, preferences, redirectToJobMatchesIfOnboarding]
+  )
+
+  // ── Fetch limit info on mount (without consuming quota) ───────────────────
   useEffect(() => {
-    let phaseTimer: NodeJS.Timeout
+    fetch("/api/jobs/search-limit")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: LimitInfo | null) => {
+        if (data) {
+          setLimitInfo(data)
+          if (!data.canSearch) {
+            if (fromOnboarding) {
+              redirectToJobMatchesIfOnboarding()
+            } else {
+              setLimitExceeded(true)
+            }
+          }
+        }
+      })
+      .catch(() => {})
+  }, [fromOnboarding, redirectToJobMatchesIfOnboarding])
+
+  // ── Initial search on mount / preference change ───────────────────────────
+  useEffect(() => {
     let mounted = true
+    let phaseTimer: NodeJS.Timeout
 
-    const hasCachedData = loadCachedResults(preferences.jobKeyword, preferences.experienceLevel) !== null
+    const hasCachedData =
+      !fromOnboarding &&
+      loadCachedResults(preferences.jobKeyword, preferences.experienceLevel) !== null
 
-    const runSearch = async () => {
+    const run = async () => {
       if (hasCachedData) {
-        // Silent background refresh — no loading spinner shown to the user
         setRefreshing(true)
-        await searchJobs()
+        await streamSearch(0, true)
         if (mounted) setRefreshing(false)
         return
       }
 
-      // No cache: show full loading animation
       setLoading(true)
       setShowResults(false)
       setSearchPhase(0)
 
       phaseTimer = setInterval(() => {
-        if (mounted) {
-          setSearchPhase((prev) => Math.min(prev + 1, SEARCH_PHASES.length - 1))
-        }
-      }, 800)
+        if (mounted) setSearchPhase((p) => Math.min(p + 1, SEARCH_PHASES.length - 1))
+      }, 700)
 
-      await searchJobs()
-
-      // Minimum display time for the animation to feel natural
-      await new Promise((resolve) => setTimeout(resolve, 2000))
+      await streamSearch(0, false)
 
       if (mounted) {
         clearInterval(phaseTimer)
-        setLoading(false)
-        setTimeout(() => {
-          if (mounted) setShowResults(true)
-        }, 300)
+        if (!fromOnboarding) {
+          setLoading(false)
+          setTimeout(() => {
+            if (mounted) setShowResults(true)
+          }, 200)
+        }
       }
     }
 
-    runSearch()
+    run()
 
     return () => {
       mounted = false
       clearInterval(phaseTimer)
+      if (esRef.current) {
+        esRef.current.close()
+        esRef.current = null
+      }
     }
-  }, [searchJobs, preferences.jobKeyword, preferences.experienceLevel])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferences.jobKeyword, preferences.experienceLevel, fromOnboarding])
 
   const handleLoadMore = () => {
-    if (results) {
-      searchJobs(results.offset + results.limit)
-    }
+    if (results) streamSearch(results.offset + results.limit)
   }
 
   const handleRefresh = () => {
     setRefreshing(true)
-    searchJobs().then(() => {
-      setRefreshing(false)
-    })
+    streamSearch(0, true).then(() => setRefreshing(false))
   }
 
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return "Recently"
     const date = new Date(dateStr)
     const now = new Date()
-    const diffMs = now.getTime() - date.getTime()
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-
+    const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24))
     if (diffDays === 0) return "Today"
     if (diffDays === 1) return "Yesterday"
     if (diffDays < 7) return `${diffDays} days ago`
@@ -216,12 +506,11 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
     return date.toLocaleDateString()
   }
 
-  // Loading animation
-  if (loading) {
+  // ── Loading animation ──────────────────────────────────────────────────────
+  if (loading && !limitExceeded) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center">
         <div className="text-center space-y-8 max-w-md mx-auto animate-in fade-in duration-500">
-          {/* Animated icon */}
           <div className="relative mx-auto w-24 h-24">
             <div className="absolute inset-0 rounded-full bg-blue-100 animate-ping opacity-30" />
             <div className="absolute inset-2 rounded-full bg-blue-50 animate-pulse" />
@@ -230,11 +519,8 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
             </div>
           </div>
 
-          {/* Phase text */}
           <div className="space-y-3">
-            <h2 className="text-2xl font-bold text-gray-900">
-              Finding Your Perfect Jobs
-            </h2>
+            <h2 className="text-2xl font-bold text-gray-900">Finding Your Perfect Jobs</h2>
             <div className="h-6">
               <p
                 key={searchPhase}
@@ -245,25 +531,24 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
             </div>
           </div>
 
-          {/* Progress dots */}
           <div className="flex justify-center gap-2">
             {SEARCH_PHASES.map((_, i) => (
               <div
                 key={i}
                 className={`h-2 rounded-full transition-all duration-500 ${
-                  i <= searchPhase
-                    ? "w-8 bg-blue-500"
-                    : "w-2 bg-gray-200"
+                  i <= searchPhase ? "w-8 bg-blue-500" : "w-2 bg-gray-200"
                 }`}
               />
             ))}
           </div>
 
-          {/* Search context */}
           <div className="flex items-center justify-center gap-2 text-sm text-gray-400">
             <Sparkles className="w-4 h-4" />
             <span>
-              Searching for <span className="font-medium text-gray-600">"{preferences.jobKeyword}"</span>
+              Searching for{" "}
+              <span className="font-medium text-gray-600">
+                &quot;{preferences.jobKeyword}&quot;
+              </span>
               {preferences.experienceLevel && (
                 <> · {EXPERIENCE_LABELS[preferences.experienceLevel] || preferences.experienceLevel}</>
               )}
@@ -274,13 +559,21 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
     )
   }
 
+  // ── Rate limit exceeded wall ───────────────────────────────────────────────
+  if (limitExceeded && limitInfo) return <LimitExceededWall info={limitInfo} />
+
+  // ── Results view ───────────────────────────────────────────────────────────
   return (
-    <div className={`space-y-6 ${showResults ? "animate-in fade-in slide-in-from-bottom-4 duration-500" : "opacity-0"}`}>
+    <div
+      className={`space-y-6 ${
+        showResults ? "animate-in fade-in slide-in-from-bottom-4 duration-500" : "opacity-0"
+      }`}
+    >
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Job Results</h1>
-          <div className="mt-2 flex items-center gap-3 text-sm text-gray-500">
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-500">
             <span className="flex items-center gap-1.5">
               <Search className="w-4 h-4" />
               {preferences.jobKeyword}
@@ -291,9 +584,7 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
               </Badge>
             )}
             {results && (
-              <span className="text-gray-400">
-                · {results.total} jobs found
-              </span>
+              <span className="text-gray-400">· {results.total} jobs found</span>
             )}
             {refreshing && (
               <span className="flex items-center gap-1 text-blue-500 text-xs">
@@ -301,13 +592,71 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
                 Updating…
               </span>
             )}
+
+            {/* Live search phase indicator */}
+            <SearchPhasePill phase={streamPhase} />
+
+            {/* AI-updated confirmation */}
+            {aiUpdated && streamPhase === "done" && (
+              <span className="flex items-center gap-1 text-emerald-600 text-xs animate-in fade-in duration-300">
+                <CheckCircle2 className="w-3 h-3" />
+                AI-ranked
+              </span>
+            )}
           </div>
+
+          {/* Search variants pill row */}
+          {variants.length > 1 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <span className="text-xs text-gray-400 self-center">Also searched:</span>
+              {variants.slice(1).map((v) => (
+                <span
+                  key={v}
+                  className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full"
+                >
+                  {v}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
-        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing} className="gap-2">
-          <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {limitInfo && <SearchQuotaBadge info={limitInfo} />}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={refreshing || !limitInfo?.canSearch}
+            className="gap-2"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
+
+      {/* Search mode badge */}
+      {searchMode && (
+        <div className="flex items-center gap-2">
+          <Badge
+            variant="outline"
+            className={`text-xs ${
+              searchMode === "hybrid"
+                ? "border-purple-200 text-purple-700 bg-purple-50"
+                : searchMode === "semantic"
+                ? "border-blue-200 text-blue-700 bg-blue-50"
+                : "border-gray-200 text-gray-600"
+            }`}
+          >
+            {searchMode === "hybrid"
+              ? "⚡ Hybrid search"
+              : searchMode === "semantic"
+              ? "✨ AI semantic"
+              : "🔍 Keyword search"}
+          </Badge>
+        </div>
+      )}
 
       {/* Error */}
       {error && (
@@ -321,14 +670,12 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
         <Card>
           <CardContent className="py-16 text-center">
             <Briefcase className="h-12 w-12 text-gray-300 mx-auto mb-4" />
-            <h3 className="text-lg font-medium text-gray-900 mb-2">
-              No jobs found yet
-            </h3>
+            <h3 className="text-lg font-medium text-gray-900 mb-2">No jobs found yet</h3>
             <p className="text-gray-500 mb-6 max-w-md mx-auto">
-              We're continuously scraping LinkedIn for new postings matching
-              "{preferences.jobKeyword}". Check back soon or update your preferences.
+              We&apos;re continuously scraping LinkedIn for new postings matching
+              &quot;{preferences.jobKeyword}&quot;. Check back soon or update your preferences.
             </p>
-            <Button variant="outline" onClick={() => window.location.href = "/onboarding"}>
+            <Button variant="outline" onClick={() => (window.location.href = "/onboarding")}>
               Update Preferences
             </Button>
           </CardContent>
@@ -339,9 +686,7 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
             <Card
               key={job.id}
               className="hover:shadow-md transition-shadow cursor-pointer"
-              onClick={() =>
-                setExpandedJob(expandedJob === job.id ? null : job.id)
-              }
+              onClick={() => setExpandedJob(expandedJob === job.id ? null : job.id)}
             >
               <CardContent className="py-4">
                 <div className="flex items-start justify-between">
@@ -381,11 +726,14 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
                       )}
                     </div>
 
-                    {/* Skills */}
                     {job.skills && job.skills.length > 0 && (
                       <div className="flex flex-wrap gap-1 mb-2">
                         {job.skills.slice(0, 6).map((skill, i) => (
-                          <Badge key={i} variant="outline" className="text-xs bg-blue-50 text-blue-700 border-blue-200">
+                          <Badge
+                            key={i}
+                            variant="outline"
+                            className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                          >
                             {skill}
                           </Badge>
                         ))}
@@ -397,7 +745,6 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
                       </div>
                     )}
 
-                    {/* Expanded description */}
                     {expandedJob === job.id && (
                       <div className="mt-3 pt-3 border-t border-gray-100">
                         {job.description && (
@@ -451,13 +798,9 @@ export function JobSearchClient({ preferences }: { preferences: UserPreferences 
             </Card>
           ))}
 
-          {/* Load More */}
           {results.jobs.length < results.total && (
             <div className="text-center pt-2">
-              <Button
-                variant="outline"
-                onClick={handleLoadMore}
-              >
+              <Button variant="outline" onClick={handleLoadMore}>
                 Load More
               </Button>
             </div>

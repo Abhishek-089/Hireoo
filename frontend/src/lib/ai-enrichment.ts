@@ -1,6 +1,9 @@
 import { Prisma } from "@prisma/client"
 import { callGroq } from "./services/ai.service"
 import { prisma } from "./prisma"
+import { isPublicJobTablePresent } from "./job-table-available"
+
+let loggedMissingJobTable = false
 
 /**
  * Fixes JSON returned by LLMs that contains raw (unescaped) control characters
@@ -137,6 +140,16 @@ export async function enrichScrapedPost(
   postText: string,
   postUrl: string
 ): Promise<boolean> {
+  if (!(await isPublicJobTablePresent(prisma))) {
+    if (!loggedMissingJobTable) {
+      loggedMissingJobTable = true
+      console.warn(
+        "[AI Enrichment] Table \"Job\" is missing — skipped. Run from frontend/: npx prisma db push (or migrate deploy) and confirm DATABASE_URL."
+      )
+    }
+    return false
+  }
+
   try {
     const existingJob = await prisma.job.findUnique({
       where: { scraped_post_id: scrapedPostId },
@@ -172,6 +185,18 @@ export async function enrichScrapedPost(
     ) {
       return true
     }
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2021"
+    ) {
+      if (!loggedMissingJobTable) {
+        loggedMissingJobTable = true
+        console.warn(
+          "[AI Enrichment] Table \"Job\" is missing (P2021). Run: npx prisma db push — see DATABASE_URL."
+        )
+      }
+      return false
+    }
     console.error(`[AI Enrichment] Failed for post ${scrapedPostId}:`, error)
     return false
   }
@@ -182,6 +207,10 @@ export async function enrichUnenrichedPosts(limit = 50): Promise<{
   enriched: number
   failed: number
 }> {
+  if (!(await isPublicJobTablePresent(prisma))) {
+    return { processed: 0, enriched: 0, failed: 0 }
+  }
+
   const unenriched = await prisma.scrapedPost.findMany({
     where: {
       text: { contains: "@" },

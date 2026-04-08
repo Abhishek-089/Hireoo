@@ -34,8 +34,20 @@ export async function PATCH(request: NextRequest) {
     if (remote_work_preferred  !== undefined) updateData.remote_work_preferred  = remote_work_preferred
     if (job_types              !== undefined) updateData.job_types              = job_types
     if (email_template_config  !== undefined) updateData.email_template_config  = email_template_config
-    // job_keyword maps to skills[0] — the primary search term
-    if (job_keyword            !== undefined) updateData.skills                 = [job_keyword, ...(skills ?? []).filter((s: string) => s !== job_keyword)]
+
+    if (job_keyword !== undefined) {
+      // Save job_keyword as the first entry in both skills AND preferred_job_titles.
+      // Skills: used for keyword-level post matching.
+      // preferred_job_titles: used for the 30%-weight title-relevance check in matching,
+      //   which ensures the post is about the right job family.
+      const otherSkills = (skills ?? []).filter((s: string) => s !== job_keyword)
+      updateData.skills = [job_keyword, ...otherSkills]
+
+      // Keep any existing preferred_job_titles the user may have added separately,
+      // but ensure the job_keyword is always the first (primary) entry.
+      const existingTitles = (preferred_job_titles ?? []).filter((t: string) => t !== job_keyword)
+      updateData.preferred_job_titles = [job_keyword, ...existingTitles]
+    }
 
     await prisma.user.update({ where: { id: userId }, data: updateData })
 

@@ -92,11 +92,14 @@ export function ScrapedPostsClient({
   pagination,
   title = "Discovered Jobs",
   showAppliedBadge = false,
+  schemaBanner,
 }: {
   posts: ScrapedPostItem[]
   pagination: PaginationInfo
   title?: string
   showAppliedBadge?: boolean
+  /** Shown when DB schema is incomplete (e.g. missing Job table). */
+  schemaBanner?: string
 }) {
   // ── card expand state ──────────────────────────────────────────────────────
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
@@ -539,6 +542,11 @@ export function ScrapedPostsClient({
   // ── render ─────────────────────────────────────────────────────────────────
   return (
     <div className="rounded-2xl border border-gray-100 bg-white shadow-sm overflow-hidden">
+      {schemaBanner ? (
+        <div className="px-5 py-3 border-b border-amber-200 bg-amber-50 text-sm text-amber-950">
+          {schemaBanner}
+        </div>
+      ) : null}
       {/* Section header */}
       <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">

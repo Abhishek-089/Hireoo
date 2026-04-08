@@ -1,5 +1,6 @@
+import { Suspense } from "react"
+import { after } from "next/server"
 import { ScrapedPosts } from "@/components/dashboard/ScrapedPosts"
-import { JobMatchesLoader } from "@/components/dashboard/JobMatchesLoader"
 import { Briefcase, Send, TrendingUp, Star } from "lucide-react"
 
 import { getServerSession } from "next-auth/next"
@@ -64,6 +65,101 @@ async function getJobMatchStats(userId: string) {
   }
 }
 
+function StatCardsSkeleton() {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div
+          key={i}
+          className="rounded-2xl border border-gray-100 bg-gray-50/80 p-5 animate-pulse"
+        >
+          <div className="h-10 w-10 rounded-xl bg-gray-200 mb-3" />
+          <div className="h-8 w-16 bg-gray-200 rounded mb-2" />
+          <div className="h-4 w-28 bg-gray-200 rounded" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function PostsSectionSkeleton() {
+  return (
+    <div className="space-y-3 rounded-2xl border border-gray-100 bg-white p-4 animate-pulse">
+      <div className="h-6 w-40 bg-gray-200 rounded" />
+      {Array.from({ length: 5 }).map((_, i) => (
+        <div key={i} className="h-24 rounded-xl bg-gray-100" />
+      ))}
+    </div>
+  )
+}
+
+async function JobMatchStatCards({ userId }: { userId: string }) {
+  const stats = await getJobMatchStats(userId)
+  const cards = [
+    {
+      label: "Open Matches",
+      value: stats.totalMatches,
+      sub: "Ready to apply",
+      icon: Briefcase,
+      gradient: "from-indigo-500/15 to-indigo-600/5",
+      iconBg: "bg-indigo-500/10",
+      iconColor: "text-indigo-600",
+      valueColor: "text-indigo-700",
+      border: "border-indigo-100",
+    },
+    {
+      label: "Applied",
+      value: stats.totalApplied,
+      sub: "Applications sent",
+      icon: Send,
+      gradient: "from-sky-500/15 to-sky-600/5",
+      iconBg: "bg-sky-500/10",
+      iconColor: "text-sky-600",
+      valueColor: "text-sky-700",
+      border: "border-sky-100",
+    },
+    {
+      label: "Response Rate",
+      value: `${stats.responseRate}%`,
+      sub: "From sent emails",
+      icon: TrendingUp,
+      gradient: "from-emerald-500/15 to-emerald-600/5",
+      iconBg: "bg-emerald-500/10",
+      iconColor: "text-emerald-600",
+      valueColor: "text-emerald-700",
+      border: "border-emerald-100",
+    },
+    {
+      label: "Avg. Match Score",
+      value: `${stats.avgScore}%`,
+      sub: "Across all matches",
+      icon: Star,
+      gradient: "from-amber-500/15 to-amber-600/5",
+      iconBg: "bg-amber-500/10",
+      iconColor: "text-amber-600",
+      valueColor: "text-amber-700",
+      border: "border-amber-100",
+    },
+  ]
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {cards.map((card) => (
+        <div
+          key={card.label}
+          className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${card.gradient} border ${card.border} p-5`}
+        >
+          <div className={`inline-flex p-2.5 rounded-xl ${card.iconBg} mb-3`}>
+            <card.icon className={`h-5 w-5 ${card.iconColor}`} />
+          </div>
+          <div className={`text-3xl font-bold ${card.valueColor} mb-1`}>{card.value}</div>
+          <div className="text-sm font-medium text-gray-700">{card.label}</div>
+          <div className="text-xs text-gray-400 mt-0.5">{card.sub}</div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export default async function JobMatchesPage({ searchParams }: JobMatchesPageProps) {
   const session = await getServerSession(authOptions)
   const userId = (session?.user as any)?.id
@@ -73,26 +169,16 @@ export default async function JobMatchesPage({ searchParams }: JobMatchesPagePro
   const pageParam = awaitedSearchParams?.page
   const pageStr = Array.isArray(pageParam) ? pageParam[0] : pageParam
   const page = pageStr ? Math.max(1, parseInt(pageStr, 10) || 1) : 1
-  const fromOnboarding = awaitedSearchParams?.from === "onboarding"
 
-  try {
-    await ScrapedPostMatchingService.fillFromGlobalPool(userId)
-  } catch (e) {
-    console.error("Pool fill error:", e)
-  }
-
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { skills: true },
+  after(() => {
+    ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
+      console.error("Pool fill error (after response):", e)
+    })
   })
-  const keyword = user?.skills?.[0] || ""
 
-  const stats = await getJobMatchStats(userId)
-
-  const content = (
+  return (
     <div className="space-y-6">
 
-      {/* Page header */}
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Matched Jobs</h1>
         <p className="text-sm text-gray-500 mt-1">
@@ -100,76 +186,13 @@ export default async function JobMatchesPage({ searchParams }: JobMatchesPagePro
         </p>
       </div>
 
-      {/* Stat cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {[
-          {
-            label: "Open Matches",
-            value: stats.totalMatches,
-            sub: "Ready to apply",
-            icon: Briefcase,
-            gradient: "from-indigo-500/15 to-indigo-600/5",
-            iconBg: "bg-indigo-500/10",
-            iconColor: "text-indigo-600",
-            valueColor: "text-indigo-700",
-            border: "border-indigo-100",
-          },
-          {
-            label: "Applied",
-            value: stats.totalApplied,
-            sub: "Applications sent",
-            icon: Send,
-            gradient: "from-sky-500/15 to-sky-600/5",
-            iconBg: "bg-sky-500/10",
-            iconColor: "text-sky-600",
-            valueColor: "text-sky-700",
-            border: "border-sky-100",
-          },
-          {
-            label: "Response Rate",
-            value: `${stats.responseRate}%`,
-            sub: "From sent emails",
-            icon: TrendingUp,
-            gradient: "from-emerald-500/15 to-emerald-600/5",
-            iconBg: "bg-emerald-500/10",
-            iconColor: "text-emerald-600",
-            valueColor: "text-emerald-700",
-            border: "border-emerald-100",
-          },
-          {
-            label: "Avg. Match Score",
-            value: `${stats.avgScore}%`,
-            sub: "Across all matches",
-            icon: Star,
-            gradient: "from-amber-500/15 to-amber-600/5",
-            iconBg: "bg-amber-500/10",
-            iconColor: "text-amber-600",
-            valueColor: "text-amber-700",
-            border: "border-amber-100",
-          },
-        ].map((card) => (
-          <div
-            key={card.label}
-            className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${card.gradient} border ${card.border} p-5`}
-          >
-            <div className={`inline-flex p-2.5 rounded-xl ${card.iconBg} mb-3`}>
-              <card.icon className={`h-5 w-5 ${card.iconColor}`} />
-            </div>
-            <div className={`text-3xl font-bold ${card.valueColor} mb-1`}>{card.value}</div>
-            <div className="text-sm font-medium text-gray-700">{card.label}</div>
-            <div className="text-xs text-gray-400 mt-0.5">{card.sub}</div>
-          </div>
-        ))}
-      </div>
+      <Suspense fallback={<StatCardsSkeleton />}>
+        <JobMatchStatCards userId={userId} />
+      </Suspense>
 
-      {/* Job list */}
-      <ScrapedPosts page={page} />
+      <Suspense fallback={<PostsSectionSkeleton />}>
+        <ScrapedPosts userId={userId} page={page} />
+      </Suspense>
     </div>
   )
-
-  if (fromOnboarding) {
-    return <JobMatchesLoader keyword={keyword}>{content}</JobMatchesLoader>
-  }
-
-  return content
 }

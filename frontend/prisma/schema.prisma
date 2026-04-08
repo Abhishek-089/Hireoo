@@ -91,7 +91,8 @@ model Job {
   posted_date     DateTime?
   scraped_at      DateTime @default(now())
   source_url      String?  // LinkedIn URL
-  embedding       Float[]  // OpenAI embedding vector
+  embedding       Unsupported("vector(384)")?   // Local MiniLM embeddings (@xenova/transformers) — pgvector
+  search_vector   Unsupported("tsvector")?       // Auto-generated full-text search column (managed by DB)
   status          String   @default("active") // active, applied, expired
   content_hash    String?  @unique // SHA-256 hash for deduplication (company+title+location+desc[:200])
 
@@ -411,10 +412,14 @@ model User {
   date_posted_preference String?
   email_template_config  Json?
 
-  // Daily job scraping limits
+  // Daily job scraping limits (for scraped LinkedIn posts)
   daily_matched_jobs_count Int       @default(0)
   daily_limit_reset_at     DateTime? // Next reset time in user's timezone
   last_matched_job_at      DateTime? // Track last matched job timestamp
+
+  // Daily job search limits (for /api/jobs/search)
+  daily_searches_count    Int       @default(0)
+  daily_searches_reset_at DateTime? // Next reset time (midnight IST)
 
   accounts Account[]
   sessions Session[]

@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Local embeddings (@xenova/transformers + onnx) — avoid bundling into server chunks.
+  serverExternalPackages: ["@xenova/transformers", "onnxruntime-node"],
   // Experimental features for better performance
   experimental: {
     optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],

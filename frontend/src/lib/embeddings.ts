@@ -1,32 +1,52 @@
-import OpenAI from 'openai'
+import { pipeline } from "@xenova/transformers"
 
-// Initialize OpenAI client
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-})
+/** Local model — no OpenAI; same vectors for jobs, user profiles, and search queries. */
+const LOCAL_EMBEDDING_MODEL = "Xenova/all-MiniLM-L6-v2"
+
+export const JOB_EMBEDDING_DIMENSIONS = 384
+
+/** Lazy-loaded @xenova pipeline (avoid heavy types in tsc). */
+let embedderPromise: Promise<unknown> | null = null
+
+async function getEmbedder(): Promise<
+  (text: string, opts: { pooling: string; normalize: boolean }) => Promise<{ data: Float32Array }>
+> {
+  if (!embedderPromise) {
+    embedderPromise = pipeline("feature-extraction", LOCAL_EMBEDDING_MODEL, {
+      quantized: true,
+    })
+  }
+  return (await embedderPromise) as (text: string, opts: { pooling: string; normalize: boolean }) => Promise<{
+    data: Float32Array
+  }>
+}
+
+function tensorToVector(result: { data: Float32Array | number[] }): number[] {
+  const data = result.data
+  const arr = data instanceof Float32Array ? Array.from(data) : [...data]
+  if (arr.length !== JOB_EMBEDDING_DIMENSIONS) {
+    throw new Error(
+      `[Embeddings] Expected ${JOB_EMBEDDING_DIMENSIONS} dimensions, got ${arr.length}`
+    )
+  }
+  return arr
+}
 
 export class EmbeddingsService {
-  private static readonly MODEL = 'text-embedding-3-small'
-  private static readonly MAX_TOKENS = 8000 // Token limit for the model
+  private static readonly MAX_CHARS = 8000 * 4
 
   /**
-   * Create embeddings for job text
+   * Create embeddings for job text (local model, runs on CPU).
    */
   static async createJobEmbedding(jobText: string): Promise<number[]> {
     try {
-      // Prepare job text for embedding
       const processedText = this.prepareJobText(jobText)
-
-      const response = await openai.embeddings.create({
-        model: this.MODEL,
-        input: processedText,
-        encoding_format: 'float',
-      })
-
-      return response.data[0].embedding
+      const extract = await getEmbedder()
+      const result = await extract(processedText, { pooling: "mean", normalize: true })
+      return tensorToVector(result)
     } catch (error) {
-      console.error('Error creating job embedding:', error)
-      throw new Error('Failed to create job embedding')
+      console.error("Error creating job embedding:", error)
+      throw new Error("Failed to create job embedding")
     }
   }
 
@@ -40,28 +60,19 @@ export class EmbeddingsService {
     preferredJobTitles?: string[]
   }): Promise<number[]> {
     try {
-      // Prepare user profile text for embedding
       const processedText = this.prepareUserProfileText(userProfile)
-
-      const response = await openai.embeddings.create({
-        model: this.MODEL,
-        input: processedText,
-        encoding_format: 'float',
-      })
-
-      return response.data[0].embedding
+      const extract = await getEmbedder()
+      const result = await extract(processedText, { pooling: "mean", normalize: true })
+      return tensorToVector(result)
     } catch (error) {
-      console.error('Error creating user profile embedding:', error)
-      throw new Error('Failed to create user profile embedding')
+      console.error("Error creating user profile embedding:", error)
+      throw new Error("Failed to create user profile embedding")
     }
   }
 
-  /**
-   * Calculate cosine similarity between two embedding vectors
-   */
   static calculateSimilarity(embedding1: number[], embedding2: number[]): number {
     if (embedding1.length !== embedding2.length) {
-      throw new Error('Embedding vectors must have the same length')
+      throw new Error("Embedding vectors must have the same length")
     }
 
     let dotProduct = 0
@@ -84,78 +95,54 @@ export class EmbeddingsService {
     return dotProduct / (magnitude1 * magnitude2)
   }
 
-  /**
-   * Prepare job text for embedding
-   */
   private static prepareJobText(jobText: string): string {
-    // Clean and prepare job text for embedding
-    let processed = jobText
-      .replace(/\s+/g, ' ') // Normalize whitespace
-      .trim()
-
-    // Truncate if too long (leave some buffer for tokenization)
-    if (processed.length > this.MAX_TOKENS * 4) { // Rough character to token ratio
-      processed = processed.substring(0, this.MAX_TOKENS * 4) + '...'
+    let processed = jobText.replace(/\s+/g, " ").trim()
+    if (processed.length > this.MAX_CHARS) {
+      processed = processed.substring(0, this.MAX_CHARS) + "..."
     }
-
     return processed
   }
 
-  /**
-   * Prepare user profile text for embedding
-   */
   private static prepareUserProfileText(profile: {
     skills: string[]
     experience: string
     currentRole?: string
     preferredJobTitles?: string[]
   }): string {
-    const parts = []
+    const parts: string[] = []
 
-    // Add current role
     if (profile.currentRole) {
       parts.push(`Current role: ${profile.currentRole}`)
     }
-
-    // Add skills
     if (profile.skills.length > 0) {
-      parts.push(`Skills: ${profile.skills.join(', ')}`)
+      parts.push(`Skills: ${profile.skills.join(", ")}`)
     }
-
-    // Add experience
     if (profile.experience) {
       parts.push(`Experience: ${profile.experience}`)
     }
-
-    // Add preferred job titles
     if (profile.preferredJobTitles && profile.preferredJobTitles.length > 0) {
-      parts.push(`Looking for: ${profile.preferredJobTitles.join(', ')}`)
+      parts.push(`Looking for: ${profile.preferredJobTitles.join(", ")}`)
     }
 
-    const combinedText = parts.join('. ')
-    return this.prepareJobText(combinedText)
+    return this.prepareJobText(parts.join(". "))
   }
 
   /**
-   * Batch create embeddings for multiple texts
+   * Batch create embeddings (sequential — avoids high memory use on large batches).
    */
   static async createBatchEmbeddings(texts: string[]): Promise<number[][]> {
     try {
-      // Prepare all texts
-      const processedTexts = texts.map(text => this.prepareJobText(text))
-
-      const response = await openai.embeddings.create({
-        model: this.MODEL,
-        input: processedTexts,
-        encoding_format: 'float',
-      })
-
-      return response.data.map(item => item.embedding)
+      const extract = await getEmbedder()
+      const processedTexts = texts.map((text) => this.prepareJobText(text))
+      const vectors: number[][] = []
+      for (const text of processedTexts) {
+        const result = await extract(text, { pooling: "mean", normalize: true })
+        vectors.push(tensorToVector(result))
+      }
+      return vectors
     } catch (error) {
-      console.error('Error creating batch embeddings:', error)
-      throw new Error('Failed to create batch embeddings')
+      console.error("Error creating batch embeddings:", error)
+      throw new Error("Failed to create batch embeddings")
     }
   }
 }
-
-
