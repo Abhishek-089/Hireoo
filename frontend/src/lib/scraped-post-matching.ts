@@ -1,6 +1,6 @@
 import { prisma } from './prisma'
 import { DailyLimitService } from './daily-limit-service'
-
+import { extractEmails } from './utils'
 export interface ScrapedPostMatchResult {
   scrapedPostId: string
   matchScore: number
@@ -131,7 +131,7 @@ export class ScrapedPostMatchingService {
       }
 
       // ── Email check ───────────────────────────────────────────────────────────
-      const { extractEmails } = await import('./utils')
+
       const emails = extractEmails(postText)
 
       // HARD FILTER 1: post must contain at least one email address
@@ -257,8 +257,11 @@ export class ScrapedPostMatchingService {
         await DailyLimitService.incrementDailyCount(userId)
       }
 
-      // Trigger AI Enrichment immediately
-      await this.enrichMatchWithAI(match, post.text, post.post_url || "")
+      // ✅ Fire and forget
+      this.enrichMatchWithAI(match, post.text, post.post_url || "").catch(e =>
+        console.error("Enrichment failed:", e)
+      )
+
 
       return {
         scrapedPostId: match.scraped_post_id,

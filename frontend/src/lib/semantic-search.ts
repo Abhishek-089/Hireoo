@@ -119,6 +119,89 @@ async function cacheSet(key: string, value: number[]): Promise<void> {
   }
 }
 
+export async function scrapedPostSearch(options: JobSearchOptions): Promise<JobSearchResponse> {
+  const { query, limit, offset, location, jobType, experienceLevel } = options
+
+  const terms = expandSearchQuery(query)
+  const allTerms = [...new Set([query, ...terms])].filter(t => t.length >= 2)
+
+  // Build OR conditions against the raw text field
+  const orConditions: any[] = allTerms.slice(0, 15).map(term => ({
+    text: { contains: term, mode: 'insensitive' }
+  }))
+
+  // Must have an email (contactable posts only)
+  const whereClause = {
+    AND: [
+      { OR: orConditions },
+      { text: { contains: '@' } },
+      { created_at: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } } // last 30 days
+    ]
+  }
+
+  const [total, posts] = await Promise.all([
+    prisma.scrapedPost.count({ where: whereClause }),
+    prisma.scrapedPost.findMany({
+      where: whereClause,
+      select: {
+        id: true,
+        text: true,
+        post_url: true,
+        created_at: true,
+        job: {
+          select: {
+            title: true, company: true, location: true,
+            description: true, skills: true, salary_range: true,
+            job_type: true, experience_level: true, application_url: true,
+            posted_date: true
+          }
+        }
+      },
+      orderBy: { created_at: 'desc' },
+      take: limit,
+      skip: offset,
+    })
+  ])
+
+  const jobs: JobResult[] = posts.map(post => ({
+    id: post.id,
+    title: post.job?.title ?? extractTitleFromText(post.text),
+    company: post.job?.company ?? extractCompanyFromText(post.text),
+    location: post.job?.location ?? null,
+    description: truncateDescription(post.text),
+    skills: post.job?.skills ?? [],
+    salary_range: post.job?.salary_range ?? null,
+    job_type: post.job?.job_type ?? null,
+    experience_level: post.job?.experience_level ?? null,
+    source_url: post.post_url,
+    application_url: post.job?.application_url ?? null,
+    posted_date: post.job?.posted_date ?? post.created_at,
+    scraped_at: post.created_at,
+    relevance_score: 50,
+  }))
+
+  return {
+    jobs,
+    total,
+    limit,
+    offset,
+    query,
+    expandedTerms: terms,
+    searchMode: 'keyword',
+  }
+}
+
+// Simple extractors for posts not yet enriched
+function extractTitleFromText(text: string): string | null {
+  const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 5 && l.length < 80)
+  return lines[0] ?? null
+}
+
+function extractCompanyFromText(text: string): string | null {
+  const match = text.match(/(?:at|@|company[:\s]+)\s*([A-Z][A-Za-z0-9\s&.,]+)/i)
+  return match?.[1]?.trim() ?? null
+}
+
 // ─── Embedding with cache ─────────────────────────────────────────────────────
 
 async function getQueryEmbedding(query: string): Promise<number[] | null> {
@@ -158,7 +241,7 @@ async function vectorSearch(opts: VectorSearchOptions): Promise<JobResult[]> {
 
   const conditions: Prisma.Sql[] = [
     Prisma.sql`j.status = 'active'`,
-    Prisma.sql`j.embedding IS NOT NULL`,
+
   ]
 
   if (location) conditions.push(Prisma.sql`j.location ILIKE ${"%" + location + "%"}`)
