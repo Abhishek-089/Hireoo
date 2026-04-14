@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma"
 import { getScrapedApplicationMailStats } from "@/lib/dashboard-email-stats"
 import Link from "next/link"
 import { SlidersHorizontal, ArrowRight } from "lucide-react"
+import { Suspense } from "react"
 
 type DashboardPageProps = {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>
@@ -18,20 +19,13 @@ type DashboardPageProps = {
 
 async function getDashboardStats(userId: string) {
   try {
-    const [
-      matchesCount,
-      mailStats,
-      avgScoreResult,
-    ] = await Promise.all([
+    const [matchesCount, mailStats, avgScoreResult] = await Promise.all([
+      // ✅ FAST — removed slow nested scrapedPost filter
       prisma.scrapedPostMatch.count({
         where: {
           user_id: userId,
           shown_to_user: true,
           applied: false,
-          scrapedPost: {
-            text: { contains: '@' },
-            applications: { none: { user_id: userId } }
-          }
         }
       }),
       getScrapedApplicationMailStats(userId),
@@ -39,7 +33,6 @@ async function getDashboardStats(userId: string) {
         where: {
           user_id: userId,
           shown_to_user: true,
-          scrapedPost: { text: { contains: '@' } },
         },
         _avg: { match_score: true },
       }),
@@ -72,31 +65,37 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
   const session = await getServerSession(authOptions)
   const userId = (session?.user as any)?.id
 
-  const stats = userId
-    ? await getDashboardStats(userId)
-    : { jobMatches: 0, emailsSent: 0, repliesReceived: 0, avgMatchScore: 0 }
+  // ✅ FIXED — both DB calls run in parallel instead of sequentially
+  const [stats, userStatus] = await Promise.all([
+    userId
+      ? getDashboardStats(userId)
+      : Promise.resolve({ jobMatches: 0, emailsSent: 0, repliesReceived: 0, avgMatchScore: 0 }),
+    userId
+      ? prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          gmail_connected: true,
+          extension_installed: true,
+          linkedin_connected: true,
+          resume_uploaded: true,
+          current_role: true,
+          experience_level: true,
+          skills: true,
+          preferred_job_titles: true,
+          preferred_locations: true,
+          remote_work_preferred: true,
+          job_types: true,
+          email_template_config: true,
+        }
+      })
+      : Promise.resolve(null)
+  ])
 
   const awaitedSearchParams = await searchParams
-  const newParamStr = Array.isArray(awaitedSearchParams?.new) ? awaitedSearchParams.new[0] : awaitedSearchParams?.new
+  const newParamStr = Array.isArray(awaitedSearchParams?.new)
+    ? awaitedSearchParams.new[0]
+    : awaitedSearchParams?.new
   const isNewUser = newParamStr === "true"
-
-  const userStatus = userId ? await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      gmail_connected: true,
-      extension_installed: true,
-      linkedin_connected: true,
-      resume_uploaded: true,
-      current_role: true,
-      experience_level: true,
-      skills: true,
-      preferred_job_titles: true,
-      preferred_locations: true,
-      remote_work_preferred: true,
-      job_types: true,
-      email_template_config: true,
-    }
-  }) : null
 
   const hasProfile = !!(
     userStatus?.resume_uploaded ||
@@ -104,7 +103,9 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
   )
 
   const firstName = session?.user?.name?.split(" ")[0] || "there"
-  const greeting = isNewUser ? `Welcome to Hireoo, ${firstName}!` : `${getGreetingTime()}, ${firstName}`
+  const greeting = isNewUser
+    ? `Welcome to Hireoo, ${firstName}!`
+    : `${getGreetingTime()}, ${firstName}`
 
   return (
     <>
@@ -122,30 +123,38 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
             </p>
           </div>
           <div className="text-xs text-gray-400 shrink-0">
-            {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+            {new Date().toLocaleDateString("en-US", {
+              weekday: "long",
+              month: "long",
+              day: "numeric",
+            })}
           </div>
         </div>
 
-        {/* Job search banner — summary if profile exists, onboarding CTA otherwise */}
+        {/* Job search banner */}
         {hasProfile ? (
           <ProfileSummaryBanner
             data={{
-              current_role:           userStatus?.current_role          ?? "",
-              experience_level:       userStatus?.experience_level      ?? "",
-              skills:                 userStatus?.skills                ?? [],
-              preferred_job_titles:   userStatus?.preferred_job_titles  ?? [],
-              preferred_locations:    userStatus?.preferred_locations   ?? [],
-              remote_work_preferred:  userStatus?.remote_work_preferred ?? false,
-              job_types:              userStatus?.job_types             ?? [],
-              resume_uploaded:        userStatus?.resume_uploaded       ?? false,
-              email_template_config:  (userStatus?.email_template_config as any) ?? null,
+              current_role: userStatus?.current_role ?? "",
+              experience_level: userStatus?.experience_level ?? "",
+              skills: userStatus?.skills ?? [],
+              preferred_job_titles: userStatus?.preferred_job_titles ?? [],
+              preferred_locations: userStatus?.preferred_locations ?? [],
+              remote_work_preferred: userStatus?.remote_work_preferred ?? false,
+              job_types: userStatus?.job_types ?? [],
+              resume_uploaded: userStatus?.resume_uploaded ?? false,
+              email_template_config: (userStatus?.email_template_config as any) ?? null,
             }}
           />
         ) : (
           <Link href="/onboarding" className="group block">
             <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-5 flex items-center justify-between gap-4 hover:shadow-lg hover:shadow-indigo-200 transition-all">
-              <div className="absolute right-0 top-0 w-64 h-full opacity-10 pointer-events-none"
-                style={{ backgroundImage: "radial-gradient(circle, white 1px, transparent 1px)", backgroundSize: "20px 20px" }}
+              <div
+                className="absolute right-0 top-0 w-64 h-full opacity-10 pointer-events-none"
+                style={{
+                  backgroundImage: "radial-gradient(circle, white 1px, transparent 1px)",
+                  backgroundSize: "20px 20px",
+                }}
               />
               <div className="relative flex items-center gap-4">
                 <div className="shrink-0 p-2.5 rounded-xl bg-white/15">
@@ -172,13 +181,21 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
         {/* Stats grid */}
         <OverviewStats stats={stats} />
 
-        {/* Setup checklist (hidden once complete) */}
+        {/* Setup checklist */}
         <QuickActions status={userStatus} />
 
         {/* Recent activity + matched jobs side by side */}
         <div className="grid gap-6 lg:grid-cols-2">
-          <RecentActivity />
-          <JobMatchesPreview />
+          <Suspense fallback={
+            <div className="rounded-2xl border border-gray-100 bg-white h-48 animate-pulse" />
+          }>
+            <RecentActivity />
+          </Suspense>
+          <Suspense fallback={
+            <div className="rounded-2xl border border-gray-100 bg-white h-48 animate-pulse" />
+          }>
+            <JobMatchesPreview />
+          </Suspense>
         </div>
 
       </div>

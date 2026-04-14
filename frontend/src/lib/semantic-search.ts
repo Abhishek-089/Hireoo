@@ -120,62 +120,51 @@ async function cacheSet(key: string, value: number[]): Promise<void> {
 }
 
 export async function scrapedPostSearch(options: JobSearchOptions): Promise<JobSearchResponse> {
-  const { query, limit, offset, location, jobType, experienceLevel } = options
-
+  const { query, limit, offset } = options
   const terms = expandSearchQuery(query)
-  const allTerms = [...new Set([query, ...terms])].filter(t => t.length >= 2)
 
-  // Build OR conditions against the raw text field
-  const orConditions: any[] = allTerms.slice(0, 15).map(term => ({
-    text: { contains: term, mode: 'insensitive' }
-  }))
+  // ALL core words must appear — prevents "react developer" showing for "ml engineer"
+  const coreWords = query.toLowerCase()
+    .split(/\s+/)
+    .filter(w => w.length >= 3)
 
-  // Must have an email (contactable posts only)
-  const whereClause = {
-    AND: [
-      { OR: orConditions },
-      { text: { contains: '@' } },
-      { created_at: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } } // last 30 days
-    ]
-  }
+  // Build tsquery like "machine & learning & engineer"
+  const tsQuery = coreWords.join(' & ')
 
-  const [total, posts] = await Promise.all([
-    prisma.scrapedPost.count({ where: whereClause }),
-    prisma.scrapedPost.findMany({
-      where: whereClause,
-      select: {
-        id: true,
-        text: true,
-        post_url: true,
-        created_at: true,
-        job: {
-          select: {
-            title: true, company: true, location: true,
-            description: true, skills: true, salary_range: true,
-            job_type: true, experience_level: true, application_url: true,
-            posted_date: true
-          }
-        }
-      },
-      orderBy: { created_at: 'desc' },
-      take: limit,
-      skip: offset,
-    })
+  const [posts, countResult] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT id, text, post_url, created_at
+      FROM "ScrapedPost"
+      WHERE to_tsvector('english', LEFT(text, 10000)) @@ to_tsquery('english', ${tsQuery})
+      AND text LIKE '%@%'
+      AND created_at >= NOW() - INTERVAL '30 days'
+      ORDER BY created_at DESC
+      LIMIT ${limit} OFFSET ${offset}
+    ` as Promise<any[]>,
+    prisma.$queryRaw`
+      SELECT COUNT(*)::int as count
+      FROM "ScrapedPost"
+      WHERE to_tsvector('english', LEFT(text, 10000)) @@ to_tsquery('english', ${tsQuery})
+      AND text LIKE '%@%'
+      AND created_at >= NOW() - INTERVAL '30 days'
+    ` as Promise<any[]>
   ])
 
-  const jobs: JobResult[] = posts.map(post => ({
+  const total = countResult[0]?.count ?? 0
+
+  const jobs: JobResult[] = (posts as any[]).map(post => ({
     id: post.id,
-    title: post.job?.title ?? extractTitleFromText(post.text),
-    company: post.job?.company ?? extractCompanyFromText(post.text),
-    location: post.job?.location ?? null,
+    title: extractTitleFromText(post.text),
+    company: extractCompanyFromText(post.text),
+    location: null,
     description: truncateDescription(post.text),
-    skills: post.job?.skills ?? [],
-    salary_range: post.job?.salary_range ?? null,
-    job_type: post.job?.job_type ?? null,
-    experience_level: post.job?.experience_level ?? null,
+    skills: [],
+    salary_range: null,
+    job_type: null,
+    experience_level: null,
     source_url: post.post_url,
-    application_url: post.job?.application_url ?? null,
-    posted_date: post.job?.posted_date ?? post.created_at,
+    application_url: null,
+    posted_date: post.created_at,
     scraped_at: post.created_at,
     relevance_score: 50,
   }))
@@ -190,7 +179,6 @@ export async function scrapedPostSearch(options: JobSearchOptions): Promise<JobS
     searchMode: 'keyword',
   }
 }
-
 // Simple extractors for posts not yet enriched
 function extractTitleFromText(text: string): string | null {
   const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 5 && l.length < 80)
@@ -531,7 +519,9 @@ export async function keywordSearch(
     .sort((a, b) => b.length - a.length)
 
   // Title: top 15 terms
-  const titleTerms = allTerms.slice(0, 15)
+  const titleTerms = [primaryQuery, ...expandedTerms.filter(t =>
+    t.includes(primaryQuery) || primaryQuery.includes(t)
+  )].slice(0, 5)
 
   // Individual words from the primary query (≥3 chars, or known 2-letter abbrevs)
   // e.g. "content creator" → ["content", "creator"]; "ui designer" → ["ui", "designer" filtered below]
@@ -541,7 +531,7 @@ export async function keywordSearch(
     .filter((w) => w.length >= 3 || TITLE_TWO_LETTER_ABBREVS.has(w))
 
   // Description: primary phrase + top 4 terms
-  const descTerms = [primaryQuery, ...allTerms.slice(0, 4)].filter(
+  const descTerms = [primaryQuery].filter(
     (t, i, arr) => arr.indexOf(t) === i
   )
 
@@ -573,11 +563,14 @@ export async function keywordSearch(
   }
 
   // Layer 4: skills array overlap (case-insensitive via lowercased values)
-  const skillTerms = allTerms.slice(0, 20).map((t) => t.toLowerCase())
-  if (skillTerms.length > 0) {
-    orConditions.push({ skills: { hasSome: skillTerms } })
-  }
+  const primarySkillTerms = primaryQuery
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(w => w.length >= 3 && !GENERIC_ROLE_SUFFIXES.has(w))
 
+  if (primarySkillTerms.length > 0) {
+    orConditions.push({ skills: { hasSome: primarySkillTerms } })
+  }
   // ── Build full WHERE clause ───────────────────────────────────────────────
   const andConditions: PrismaTypes.JobWhereInput[] = [{ OR: orConditions }]
 
@@ -809,8 +802,17 @@ export async function hybridJobSearch(options: JobSearchOptions): Promise<JobSea
       },
       query // pass original query for level-3 word fallback
     ),
-    getQueryEmbedding(embeddingQuery),
+    Promise.race([
+      getQueryEmbedding(embeddingQuery),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 3000))
+    ])
   ])
+  // ✅ ADD THIS — early fallback if Job table has nothing at all
+  if (kwResult.total === 0 && !embedding) {
+    console.log("[Search] No Job table results and no embedding — using ScrapedPost search")
+    const scrapedResult = await scrapedPostSearch({ query, limit, offset, location, jobType, experienceLevel })
+    return scrapedResult
+  }
 
   // ── If no embedding, return keyword results only ──────────────────────────
   if (!embedding) {
@@ -843,6 +845,12 @@ export async function hybridJobSearch(options: JobSearchOptions): Promise<JobSea
 
   // ── Keyword-only fallback when semantic returned nothing ──────────────────
   if (semanticJobs.length === 0) {
+    // If Job table also returned nothing, fall back to ScrapedPost direct search
+    if (kwResult.total === 0) {
+      console.log("[Search] Job table empty — falling back to ScrapedPost search")
+      const scrapedResult = await scrapedPostSearch({ query, limit, offset, location, jobType, experienceLevel })
+      return scrapedResult
+    }
     const page = kwResult.jobs.slice(offset, offset + limit)
     return {
       jobs: page,

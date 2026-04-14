@@ -51,12 +51,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    let result = await hybridJobSearch({ query, limit, offset, location, jobType, experienceLevel })
-
-    // If Job table returns nothing, search ScrapedPost directly
-    if (result.total === 0) {
-      result = await scrapedPostSearch({ query, limit, offset, location, jobType, experienceLevel })
-    }
+    // ✅ REPLACE with just:
+    const result = await hybridJobSearch({ query, limit, offset, location, jobType, experienceLevel })
 
     // Attach limit info to every response so the client can update the badge
     const limitInfo = await JobSearchLimitService.getLimitInfo(userId)
