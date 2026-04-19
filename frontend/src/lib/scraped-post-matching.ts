@@ -353,7 +353,7 @@ export class ScrapedPostMatchingService {
       if (keywords.length === 0) return { found: 0, qualified: 0 }
 
       // 7-day recency window — pool posts older than 7 days are likely stale
-      const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
 
       // Fetch posts from the global pool that:
       //  • have an email address (text contains '@')
