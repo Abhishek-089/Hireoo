@@ -171,25 +171,25 @@ export default async function JobMatchesPage({ searchParams }: JobMatchesPagePro
   const page = pageStr ? Math.max(1, parseInt(pageStr, 10) || 1) : 1
 
   const existingCount = await prisma.scrapedPostMatch.count({
-    where: { user_id: userId },
-  })
+  where: { user_id: userId },
+})
 
-  console.log(`[job-matches] userId=${userId} existingMatches=${existingCount}`)
+console.log(`[job-matches] userId=${userId} existingMatches=${existingCount}`)
 
-  after(async () => {
-    if (existingCount === 0) {
-      console.log(`[job-matches] New user detected userId=${userId} — triggering initial match`)
-      const poolResult = await ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
-        console.error(`[job-matches] Pool fill error userId=${userId}:`, e)
-        return { found: 0, qualified: 0 }
-      })
-      console.log(`[job-matches] Pool fill done userId=${userId} found=${poolResult.found} qualified=${poolResult.qualified}`)
-    } else {
-      ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
-        console.error(`[job-matches] Pool fill error userId=${userId}:`, e)
-      })
-    }
-  })
+after(async () => {
+  if (existingCount === 0) {
+    console.log(`[job-matches] New user detected userId=${userId} — triggering initial match`)
+    const poolResult = await ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
+      console.error(`[job-matches] Pool fill error userId=${userId}:`, e)
+      return { found: 0, qualified: 0 }
+    })
+    console.log(`[job-matches] Pool fill done userId=${userId} found=${poolResult.found} qualified=${poolResult.qualified}`)
+  } else {
+    ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
+      console.error(`[job-matches] Pool fill error userId=${userId}:`, e)
+    })
+  }
+})
 
   return (
     <div className="space-y-6">
