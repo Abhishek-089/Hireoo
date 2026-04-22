@@ -624,9 +624,16 @@ export async function keywordSearch(
     // Post-sort: push exact title matches to the top
     const lowerPrimary = primaryQuery.toLowerCase()
     const sorted = jobRows.slice().sort((a, b) => {
-      const aMatch = (a.title ?? "").toLowerCase().includes(lowerPrimary) ? 0 : 1
-      const bMatch = (b.title ?? "").toLowerCase().includes(lowerPrimary) ? 0 : 1
-      return aMatch - bMatch
+      // Score: title exact match = 3, title word match = 2, skills match = 1, none = 0
+      const scoreJob = (job: typeof jobRows[0]) => {
+        const title = (job.title ?? "").toLowerCase()
+        if (title.includes(lowerPrimary)) return 3
+        const primaryWords = lowerPrimary.split(/\s+/).filter(w => w.length >= 3)
+        if (primaryWords.some(w => title.includes(w))) return 2
+        if (job.skills?.some(s => lowerPrimary.includes(s.toLowerCase()))) return 1
+        return 0
+      }
+      return scoreJob(b) - scoreJob(a)
     })
 
     return {

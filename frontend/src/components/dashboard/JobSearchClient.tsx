@@ -271,18 +271,21 @@ export function JobSearchClient({
     router.replace("/dashboard/job-matches")
   }, [router])
 
+  const [searchInput, setSearchInput] = useState(preferences.jobKeyword)
+  const [activeKeyword, setActiveKeyword] = useState(preferences.jobKeyword)
+
   // ── Build SSE URL ─────────────────────────────────────────────────────────
   const buildStreamUrl = useCallback(
     (offset = 0) => {
       const params = new URLSearchParams({
-        q: preferences.jobKeyword,
+        q: activeKeyword,
         limit: "20",
         offset: offset.toString(),
       })
       if (preferences.experienceLevel) params.set("experience_level", preferences.experienceLevel)
       return `/api/jobs/search-stream?${params}`
     },
-    [preferences]
+    [activeKeyword, preferences.experienceLevel]
   )
 
   // ── Core SSE search ───────────────────────────────────────────────────────
@@ -439,7 +442,7 @@ export function JobSearchClient({
 
     const hasCachedData =
       !fromOnboarding &&
-      loadCachedResults(preferences.jobKeyword, preferences.experienceLevel) !== null
+      loadCachedResults(activeKeyword, preferences.experienceLevel) !== null
 
     const run = async () => {
       if (hasCachedData) {
@@ -481,7 +484,7 @@ export function JobSearchClient({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preferences.jobKeyword, preferences.experienceLevel, fromOnboarding])
+  }, [activeKeyword, preferences.experienceLevel, fromOnboarding])
 
   const handleLoadMore = () => {
     if (results) streamSearch(results.offset + results.limit)
@@ -570,10 +573,30 @@ export function JobSearchClient({
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Job Results</h1>
           <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-500">
-            <span className="flex items-center gap-1.5">
-              <Search className="w-4 h-4" />
-              {preferences.jobKeyword}
-            </span>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && searchInput.trim()) {
+                    setActiveKeyword(searchInput.trim())
+                  }
+                }}
+                placeholder="e.g. React Developer, Frontend, Full Stack"
+                className="text-sm border border-gray-200 rounded-lg px-3 py-1.5 w-72 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+              />
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (searchInput.trim()) setActiveKeyword(searchInput.trim())
+                }}
+                disabled={loading || refreshing}
+              >
+                <Search className="w-4 h-4" />
+              </Button>
+            </div>
             {preferences.experienceLevel && (
               <Badge variant="secondary" className="text-xs">
                 {EXPERIENCE_LABELS[preferences.experienceLevel] || preferences.experienceLevel}

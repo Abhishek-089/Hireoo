@@ -28,7 +28,8 @@ export default async function JobSearchPage({ searchParams }: JobSearchPageProps
     },
   })
 
-  const jobKeyword = user?.skills?.[0]?.trim() || ""
+  const rawKeywords = user?.skills?.slice(0, 5).join(", ") || ""
+const jobKeyword = rawKeywords
   if (!jobKeyword) {
     redirect("/onboarding")
   }
