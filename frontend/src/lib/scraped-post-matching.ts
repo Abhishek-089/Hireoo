@@ -341,7 +341,6 @@ export class ScrapedPostMatchingService {
       })
 
       if (!user) return { found: 0, qualified: 0 }
-
       // Build keyword list from user's skills and job titles ONLY (not generic terms
       // like "remote" / "freelance" which match almost every job post and produce
       // irrelevant pool fills)
@@ -353,40 +352,54 @@ export class ScrapedPostMatchingService {
       if (keywords.length === 0) return { found: 0, qualified: 0 }
 
       // 7-day recency window — pool posts older than 7 days are likely stale
-      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000)
 
       // Fetch posts from the global pool that:
       //  • have an email address (text contains '@')
       //  • are recent (last 7 days)
       //  • have NOT already been associated with this user
       // Limit 200 so we never do a full table scan
-      const poolPosts = await prisma.scrapedPost.findMany({
-        where: {
-          text: { contains: '@' },
-          created_at: { gte: since },
-          matches: { none: { user_id: userId } },
-        },
-        orderBy: { created_at: 'desc' },
-        take: 200,
-        select: { id: true, text: true },
-      })
+      // ✅ FIXED — fetch existing matches separately, filter in memory
+      // ✅ Use raw SQL with GIN index — much faster than Prisma findMany with LIKE
+      // ✅ FIXED — build tsQuery as variable first
+      const tsQuery = keywords
+        .filter(k => k.length >= 4)
+        .map(k => k.split(/\s+/).filter(w => w.length >= 3).join(' & '))
+        .join(' | ')
+
+      if (!tsQuery) return { found: 0, qualified: 0 }
+
+      const [poolPosts, existingMatches] = await Promise.all([
+        prisma.$queryRaw`
+    SELECT id, LEFT(text, 5000) as text
+    FROM "ScrapedPost"
+    WHERE to_tsvector('english', LEFT(text, 10000)) @@ to_tsquery('english', ${tsQuery})
+    AND text LIKE '%@%'
+    AND created_at >= NOW() - INTERVAL '90 days'
+    ORDER BY created_at DESC
+    LIMIT 50
+  ` as Promise<any[]>,
+        prisma.scrapedPostMatch.findMany({
+          where: { user_id: userId },
+          select: { scraped_post_id: true },
+        })
+      ])
+
+
+      const existingIds = new Set(existingMatches.map((m: any) => m.scraped_post_id))
+      const unmatchedPosts = poolPosts.filter((p: any) => !existingIds.has(p.id))
+
+
 
       // Only use keywords that are at least 4 characters to avoid 2-3 char noise words
       // (e.g. "js", "ai") while still allowing short but meaningful tech terms like
       // "react", "node", "java", "rust", etc.
-      const meaningfulKeywords = keywords.filter((kw) => kw.length >= 4)
-      if (meaningfulKeywords.length === 0) return { found: 0, qualified: 0 }
 
-      // Filter in-memory: post must contain ALL words of at least one keyword phrase
-      // e.g. "frontend developer" requires BOTH "frontend" AND "developer" to appear
-      const relevant = poolPosts.filter((post: { id: string; text: string }) => {
-        const text = post.text.toLowerCase()
-        return meaningfulKeywords.some((kw) => {
-          // Split multi-word keyword into individual words and require all to appear
-          const words = kw.split(/\s+/).filter((w) => w.length >= 3)
-          return words.every((word) => text.includes(word))
-        })
-      })
+
+      // GIN query already filtered by keywords — no need to filter again in memory
+      if (unmatchedPosts.length > 0) {
+      }
+      const relevant = unmatchedPosts
 
       if (relevant.length === 0) return { found: 0, qualified: 0 }
 

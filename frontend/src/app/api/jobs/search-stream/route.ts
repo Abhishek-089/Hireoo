@@ -178,25 +178,30 @@ export async function GET(request: NextRequest) {
   // ── Build the SSE stream ──────────────────────────────────────────────────
   const stream = new ReadableStream({
     async start(controller) {
+      const signal = request.signal
       const send = (data: object) => {
+        if (signal.aborted) return  // ← stop sending if client disconnected
         try {
           controller.enqueue(sseChunk(data))
         } catch {
           // client disconnected
         }
       }
-
       try {
-        // ── Phase 1: Parallel keyword search with progressive fallback ───────
+        // ── Phase 1: Keyword search ──────────────────────────────────────────
+
+        // Check before starting expensive Phase 1
+        if (signal.aborted) {
+          controller.close()
+          return
+        }
+
         send({ type: "status", phase: "keyword", message: "Searching database..." })
 
-        // Level 1: status=active
         let kwResult = await parallelKeywordSearch(queryVariants, {
           ...baseOpts,
           skipStatusFilter: false,
         })
-
-        // Level 2: ignore status filter
         if (kwResult.total === 0) {
           kwResult = await parallelKeywordSearch(queryVariants, {
             ...baseOpts,
@@ -204,7 +209,6 @@ export async function GET(request: NextRequest) {
           })
         }
 
-        // Level 3: individual words from the original query
         if (kwResult.total === 0) {
           const words = query
             .toLowerCase()
@@ -218,11 +222,7 @@ export async function GET(request: NextRequest) {
             })
           }
         }
-
-        // Paginate keyword results
         const kwPage = kwResult.jobs.slice(offset, offset + limit)
-
-        // Attach limit info
         const limitInfo = await JobSearchLimitService.getLimitInfo(userId)
 
         send({
@@ -238,16 +238,28 @@ export async function GET(request: NextRequest) {
           variants: queryVariants,
           limitInfo,
         })
+        // ── Phase 2: Semantic search ─────────────────────────────────────────
 
-        // ── Phase 2: Semantic (AI) search — runs while client shows batch 1 ──
+        // Check before starting expensive Phase 2
+        if (signal.aborted) {
+          console.log(`[SearchStream] Client disconnected — aborting semantic phase for userId=${userId}`)
+          controller.close()
+          return
+        }
+
         send({ type: "status", phase: "semantic", message: "Running AI similarity search..." })
 
         let embedding: number[] | null = null
         try {
-          // For multi-keyword queries, embed the primary (first) segment
           embedding = await EmbeddingsService.createJobEmbedding(embeddingQuery)
         } catch {
           // embedding unavailable — keyword results are sufficient
+        }
+        // Check after embedding (it can take 300-800ms)
+        if (signal.aborted) {
+          console.log(`[SearchStream] Client disconnected after embedding — skipping vector search for userId=${userId}`)
+          controller.close()
+          return
         }
 
         if (embedding && embedding.length > 0) {
@@ -260,14 +272,11 @@ export async function GET(request: NextRequest) {
               jobType,
               experienceLevel,
             })
-
             if (semanticJobs.length > 0) {
-              // Return IDs already sent in batch 1 so client can deduplicate
               const kwIds = new Set(kwPage.map((j) => j.id))
               const newSemanticJobs = semanticJobs.filter((j) => !kwIds.has(j.id))
               const allIds = new Set(semanticJobs.map((j) => j.id))
 
-              // Supplement with keyword jobs not in semantic results
               const kwSupplement = kwResult.jobs
                 .filter((j) => !allIds.has(j.id))
                 .slice(0, Math.max(0, limit - semanticJobs.length))
@@ -275,12 +284,11 @@ export async function GET(request: NextRequest) {
               const mergedJobs = [...semanticJobs, ...kwSupplement]
               const mergedPage = mergedJobs.slice(offset, offset + limit)
               const estimatedTotal = Math.max(semanticJobs.length, kwResult.total)
-
               send({
                 type: "results",
                 batch: 2,
                 jobs: mergedPage,
-                newJobs: newSemanticJobs.slice(0, limit), // net-new jobs for client to prepend
+                newJobs: newSemanticJobs.slice(0, limit),
                 total: estimatedTotal,
                 limit,
                 offset,
@@ -294,7 +302,6 @@ export async function GET(request: NextRequest) {
             console.warn("[SearchStream] Semantic phase failed:", err)
           }
         }
-
         send({ type: "done" })
       } catch (err) {
         console.error("[SearchStream] Error:", err)
@@ -311,7 +318,7 @@ export async function GET(request: NextRequest) {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
-      "X-Accel-Buffering": "no", // disable nginx buffering
+      "X-Accel-Buffering": "no",
     },
   })
 }

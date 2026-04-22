@@ -137,7 +137,7 @@ export async function scrapedPostSearch(options: JobSearchOptions): Promise<JobS
       FROM "ScrapedPost"
       WHERE to_tsvector('english', LEFT(text, 10000)) @@ to_tsquery('english', ${tsQuery})
       AND text LIKE '%@%'
-      AND created_at >= NOW() - INTERVAL '30 days'
+      AND created_at >= NOW() - INTERVAL '90 days'
       ORDER BY created_at DESC
       LIMIT ${limit} OFFSET ${offset}
     ` as Promise<any[]>,
@@ -146,7 +146,7 @@ export async function scrapedPostSearch(options: JobSearchOptions): Promise<JobS
       FROM "ScrapedPost"
       WHERE to_tsvector('english', LEFT(text, 10000)) @@ to_tsquery('english', ${tsQuery})
       AND text LIKE '%@%'
-      AND created_at >= NOW() - INTERVAL '30 days'
+      AND created_at >= NOW() - INTERVAL '90 days'
     ` as Promise<any[]>
   ])
 

@@ -36,9 +36,16 @@ export async function POST(request: NextRequest) {
     const nextStep = Math.min(step + 1, 3) // Cap at 3 for now
     updateData.onboarding_step = nextStep
 
-    // Handle new step keys from refactor
+
+    // ✅ FIXED — saves to both skills AND preferred_job_titles
     if (stepKey === 'searchInfo') {
-      if (data.jobKeywords) updateData.skills = data.jobKeywords
+      if (data.jobKeywords && data.jobKeywords.length > 0) {
+        // Save as preferred_job_titles — this is what fillFromGlobalPool uses for matching
+        updateData.preferred_job_titles = data.jobKeywords
+
+        // Also save as skills so skill-based matching works too
+        updateData.skills = data.jobKeywords
+      }
       if (data.experienceLevel) updateData.experience_level = data.experienceLevel
       if (data.jobType) updateData.job_types = [data.jobType]
 

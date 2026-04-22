@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
-import { hybridJobSearch, scrapedPostSearch } from "@/lib/semantic-search"
+import { scrapedPostSearch } from "@/lib/semantic-search"
 import { JobSearchLimitService } from "@/lib/job-search-limit-service"
 
 /**
@@ -52,7 +52,7 @@ export async function GET(request: NextRequest) {
     }
 
     // ✅ REPLACE with just:
-    const result = await hybridJobSearch({ query, limit, offset, location, jobType, experienceLevel })
+    const result = await scrapedPostSearch({ query, limit, offset, location, jobType, experienceLevel })
 
     // Attach limit info to every response so the client can update the badge
     const limitInfo = await JobSearchLimitService.getLimitInfo(userId)

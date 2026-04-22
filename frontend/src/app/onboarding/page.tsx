@@ -88,8 +88,18 @@ export default function OnboardingPage() {
     if (currentStep < STEPS.length) {
       setCurrentStep(currentStep + 1)
     } else {
+      // ✅ FIXED — trigger pool fill before redirecting
       posthog.capture("onboarding_completed")
-      router.push("/dashboard/job-search?from=onboarding")
+
+      // Pre-fill job matches for new user so results appear immediately
+      try {
+        await fetch("/api/scraping/prefill", { method: "POST" })
+      } catch (e) {
+        console.error("Prefill failed:", e)
+      }
+
+      router.push("/dashboard/job-matches?from=onboarding")
+
     }
   }
 
