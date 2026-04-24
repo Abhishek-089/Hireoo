@@ -23,12 +23,23 @@ export default async function JobSearchPage({ searchParams }: JobSearchPageProps
     where: { id: userId },
     select: {
       skills: true,
+      preferred_job_titles: true,
       experience_level: true,
       date_posted_preference: true,
     },
   })
 
-  const jobKeyword = user?.skills?.[0]?.trim() || ""
+  // Combine preferred_job_titles and skills as multi-keyword query
+  const allKeywords = [
+    ...(user?.preferred_job_titles ?? []),
+    ...(user?.skills ?? []),
+  ]
+    .slice(0, 5)
+    .map((k) => k.trim())
+    .filter(Boolean)
+
+  const jobKeyword = allKeywords.join(", ")
+
   if (!jobKeyword) {
     redirect("/onboarding")
   }

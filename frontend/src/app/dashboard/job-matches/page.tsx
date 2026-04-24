@@ -170,11 +170,26 @@ export default async function JobMatchesPage({ searchParams }: JobMatchesPagePro
   const pageStr = Array.isArray(pageParam) ? pageParam[0] : pageParam
   const page = pageStr ? Math.max(1, parseInt(pageStr, 10) || 1) : 1
 
-  after(() => {
-    ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
-      console.error("Pool fill error (after response):", e)
+  const existingCount = await prisma.scrapedPostMatch.count({
+  where: { user_id: userId },
+})
+
+console.log(`[job-matches] userId=${userId} existingMatches=${existingCount}`)
+
+after(async () => {
+  if (existingCount === 0) {
+    console.log(`[job-matches] New user detected userId=${userId} — triggering initial match`)
+    const poolResult = await ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
+      console.error(`[job-matches] Pool fill error userId=${userId}:`, e)
+      return { found: 0, qualified: 0 }
     })
-  })
+    console.log(`[job-matches] Pool fill done userId=${userId} found=${poolResult.found} qualified=${poolResult.qualified}`)
+  } else {
+    ScrapedPostMatchingService.fillFromGlobalPool(userId).catch((e) => {
+      console.error(`[job-matches] Pool fill error userId=${userId}:`, e)
+    })
+  }
+})
 
   return (
     <div className="space-y-6">
@@ -185,7 +200,11 @@ export default async function JobMatchesPage({ searchParams }: JobMatchesPagePro
           AI-matched opportunities based on your profile and skills.
         </p>
       </div>
-
+      {existingCount === 0 && (
+        <div className="flex items-center gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/80 px-5 py-4 text-indigo-700">
+          <span className="text-sm font-medium">⏳ Finding your best matches — refresh in a moment to see results.</span>
+        </div>
+      )}
       <Suspense fallback={<StatCardsSkeleton />}>
         <JobMatchStatCards userId={userId} />
       </Suspense>

@@ -27,22 +27,41 @@ async function getRecentActivity(userId: string): Promise<ActivityItem[]> {
         where: { user_id: userId, gmail_thread_id: { not: null } },
         orderBy: { sent_at: 'desc' },
         take: 5,
-        include: { scrapedPost: { include: { job: true } } }
+        select: {
+          id: true,
+          hr_email: true,
+          sent_at: true,
+          gmail_thread_id: true,
+        }
       }),
       prisma.emailLog.findMany({
         where: { user_id: userId, direction: 'received', is_reply: true },
         orderBy: { sent_at: 'desc' },
-        take: 5
+        take: 5,
+        select: {
+          id: true,
+          snippet: true,
+          sent_at: true,
+          thread_id: true,
+        }
       }),
       prisma.scrapedPostMatch.findMany({
-        where: { user_id: userId, match_score: { gte: 80 } },
+        where: {
+          user_id: userId,
+          match_score: { gte: 50 },
+          shown_to_user: true,
+        },
         orderBy: { matched_at: 'desc' },
         take: 5,
-        include: { scrapedPost: { include: { job: true } } }
+        select: {
+          id: true,
+          match_score: true,
+          matched_at: true,
+          scraped_post_id: true,
+        }
       })
     ])
 
-    // Build a set of thread IDs that have recruiter replies
     const replyThreadIds = new Set(
       replies.map((r: any) => r.thread_id).filter(Boolean)
     )
@@ -50,13 +69,6 @@ async function getRecentActivity(userId: string): Promise<ActivityItem[]> {
     const activities: ActivityItem[] = []
 
     applications.forEach((app: any) => {
-      let subtitle = `Sent email to ${app.hr_email}`
-      if (app.scrapedPost.job?.company && app.scrapedPost.job?.title) {
-        subtitle = `${app.scrapedPost.job.title} at ${app.scrapedPost.job.company}`
-      } else if (app.scrapedPost.job?.company) {
-        subtitle = `Applied to ${app.scrapedPost.job.company}`
-      }
-
       const actions: ActivityAction[] = []
 
       if (app.gmail_thread_id) {
@@ -67,7 +79,6 @@ async function getRecentActivity(userId: string): Promise<ActivityItem[]> {
         })
       }
 
-      // Show "View Reply" only when the recruiter has replied to this thread
       if (app.gmail_thread_id && replyThreadIds.has(app.gmail_thread_id)) {
         actions.push({
           label: "View Reply",
@@ -77,7 +88,14 @@ async function getRecentActivity(userId: string): Promise<ActivityItem[]> {
         })
       }
 
-      activities.push({ id: `app-${app.id}`, type: 'email_sent', title: "Application Sent", subtitle, date: app.sent_at, actions })
+      activities.push({
+        id: `app-${app.id}`,
+        type: 'email_sent',
+        title: "Application Sent",
+        subtitle: `Sent email to ${app.hr_email}`,
+        date: app.sent_at,
+        actions,
+      })
     })
 
     replies.forEach((reply: any) => {
@@ -87,28 +105,29 @@ async function getRecentActivity(userId: string): Promise<ActivityItem[]> {
         title: "Reply Received",
         subtitle: reply.snippet || "You received a response",
         date: reply.sent_at,
-        actions: [{ label: "View Thread", href: reply.thread_id ? `https://mail.google.com/mail/u/0/#inbox/${reply.thread_id}` : '#', primary: true }]
+        actions: [{
+          label: "View Thread",
+          href: reply.thread_id
+            ? `https://mail.google.com/mail/u/0/#inbox/${reply.thread_id}`
+            : '#',
+          primary: true,
+        }]
       })
     })
 
     latestMatches.forEach((match: any) => {
-      const post = match.scrapedPost
-      if (post) {
-        const subtitle = post.job?.company
-          ? `${post.job.title || 'Job'} at ${post.job.company} · ${match.match_score}% match`
-          : `${match.match_score}% match score`
-        activities.push({
-          id: `match-${post.id}`,
-          type: 'match_found',
-          title: "High Match Found",
-          subtitle,
-          date: match.matched_at,
-          actions: [{ label: "Review", href: `/dashboard/job-matches`, primary: true }]
-        })
-      }
+      activities.push({
+        id: `match-${match.id}`,
+        type: 'match_found',
+        title: "High Match Found",
+        subtitle: `${Math.round(match.match_score)}% match score`,
+        date: match.matched_at,
+        actions: [{ label: "Review", href: `/dashboard/job-matches`, primary: true }]
+      })
     })
 
     return activities.sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, 6)
+
   } catch (error) {
     console.error('Error fetching recent activity:', error)
     return []
@@ -158,7 +177,6 @@ export async function RecentActivity() {
 
   return (
     <div className="rounded-2xl border border-gray-100 bg-white shadow-sm overflow-hidden">
-      {/* Header */}
       <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
         <h2 className="text-base font-semibold text-gray-900">Recent Activity</h2>
         <Link
@@ -183,19 +201,15 @@ export async function RecentActivity() {
             const cfg = typeConfig[activity.type]
             return (
               <li key={activity.id} className="flex items-start gap-4 px-5 py-4 hover:bg-gray-50/60 transition-colors">
-                {/* Icon */}
                 <div className={`shrink-0 p-2 rounded-xl ${cfg.bg}`}>
                   <cfg.icon className={`h-4 w-4 ${cfg.iconColor}`} />
                 </div>
-
-                {/* Content */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-start justify-between gap-2">
                     <p className="text-sm font-semibold text-gray-900">{activity.title}</p>
                     <span className="text-[11px] text-gray-400 shrink-0 mt-0.5">{formatTimeAgo(activity.date)}</span>
                   </div>
                   <p className="text-xs text-gray-500 mt-0.5 truncate">{activity.subtitle}</p>
-
                   {activity.actions.length > 0 && (
                     <div className="flex flex-wrap gap-2 mt-2">
                       {activity.actions.map((action, i) => (

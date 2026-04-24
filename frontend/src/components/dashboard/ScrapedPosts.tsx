@@ -6,6 +6,21 @@ import { isPublicJobTablePresent } from "@/lib/job-table-available"
 import { extractEmails } from "@/lib/utils"
 import { isDeliveryFailureOrSystemMessage } from "@/lib/email-thread-filters"
 
+function deduplicatePostsByContent(posts: any[]): any[] {
+  const seen = new Set<string>()
+  return posts.filter(post => {
+    const raw = (post.text ?? "").toLowerCase()
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .substring(0, 150)
+    if (raw.length < 20) return true
+    if (seen.has(raw)) return false
+    seen.add(raw)
+    return true
+  })
+}
+
 export async function ScrapedPosts({
   page = 1,
   userId: userIdProp,
@@ -97,6 +112,8 @@ export async function ScrapedPosts({
     ])
 
     // Helper to map match to post structure
+
+
     const mapMatchToPost = (match: any) => ({
       id: match.scrapedPost.id,
       text: match.text_content || match.scrapedPost.text,
@@ -152,9 +169,16 @@ export async function ScrapedPosts({
   }
 
   // Process non-applied posts — only include posts that have at least one email
-  const posts = rawPosts
+  // ✅ FIXED
+  const allPosts = rawPosts
     .map((post: any) => enrichPost(post))
     .filter((post: any) => post.emails.length > 0)
+
+  const posts = deduplicatePostsByContent(allPosts)
+
+
+  // Add this deduplication
+  const deduped = deduplicatePostsByContent(posts)
 
   type ReplyRow = {
     id: string

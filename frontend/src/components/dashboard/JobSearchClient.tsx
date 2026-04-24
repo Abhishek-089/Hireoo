@@ -124,13 +124,12 @@ function SearchQuotaBadge({ info }: { info: LimitInfo }) {
 
   return (
     <div
-      className={`flex items-center gap-2 text-xs px-2.5 py-1 rounded-full border ${
-        atLimit
-          ? "bg-red-50 border-red-200 text-red-700"
-          : nearLimit
+      className={`flex items-center gap-2 text-xs px-2.5 py-1 rounded-full border ${atLimit
+        ? "bg-red-50 border-red-200 text-red-700"
+        : nearLimit
           ? "bg-amber-50 border-amber-200 text-amber-700"
           : "bg-blue-50 border-blue-200 text-blue-700"
-      }`}
+        }`}
     >
       {atLimit ? (
         <Lock className="w-3.5 h-3.5 shrink-0" />
@@ -215,11 +214,10 @@ function SearchPhasePill({
 
   return (
     <div
-      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border animate-pulse ${
-        phase === "keyword"
-          ? "bg-blue-50 border-blue-200 text-blue-600"
-          : "bg-purple-50 border-purple-200 text-purple-600"
-      }`}
+      className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border animate-pulse ${phase === "keyword"
+        ? "bg-blue-50 border-blue-200 text-blue-600"
+        : "bg-purple-50 border-purple-200 text-purple-600"
+        }`}
     >
       {phase === "keyword" ? (
         <Search className="w-3 h-3" />
@@ -273,18 +271,21 @@ export function JobSearchClient({
     router.replace("/dashboard/job-matches")
   }, [router])
 
+  const [searchInput, setSearchInput] = useState(preferences.jobKeyword)
+  const [activeKeyword, setActiveKeyword] = useState(preferences.jobKeyword)
+
   // ── Build SSE URL ─────────────────────────────────────────────────────────
   const buildStreamUrl = useCallback(
     (offset = 0) => {
       const params = new URLSearchParams({
-        q: preferences.jobKeyword,
+        q: activeKeyword,
         limit: "20",
         offset: offset.toString(),
       })
       if (preferences.experienceLevel) params.set("experience_level", preferences.experienceLevel)
       return `/api/jobs/search-stream?${params}`
     },
-    [preferences]
+    [activeKeyword, preferences.experienceLevel]
   )
 
   // ── Core SSE search ───────────────────────────────────────────────────────
@@ -310,8 +311,9 @@ export function JobSearchClient({
 
             if (msg.type === "error") {
               if (msg.message === "Daily search limit reached") {
-                if (fromOnboardingRef.current) {
-                  redirectToJobMatchesIfOnboarding()
+                if (msg.limitInfo) {
+                  setLimitInfo(msg.limitInfo)
+                  setLimitExceeded(true)
                 } else if (msg.limitInfo) {
                   setLimitInfo(msg.limitInfo)
                   setLimitExceeded(true)
@@ -360,7 +362,7 @@ export function JobSearchClient({
 
                 if (isRefresh) {
                   setRefreshing(false)
-                } else if (!fromOnboardingRef.current) {
+                } else {
                   setLoading(false)
                   setShowResults(true)
                 }
@@ -393,7 +395,9 @@ export function JobSearchClient({
             if (msg.type === "done") {
               setStreamPhase("done")
               es.close()
-              redirectToJobMatchesIfOnboarding()
+              if (!fromOnboardingRef.current) {
+                // non-onboarding: nothing extra
+              }
               resolve()
             }
           } catch {
@@ -403,10 +407,7 @@ export function JobSearchClient({
 
         es.onerror = () => {
           setStreamPhase("done")
-          if (!fromOnboardingRef.current) {
-            setError("Connection lost. Please try again.")
-          }
-          redirectToJobMatchesIfOnboarding()
+          setError("Connection lost. Please try again.")
           es.close()
           resolve()
         }
@@ -431,7 +432,7 @@ export function JobSearchClient({
           }
         }
       })
-      .catch(() => {})
+      .catch(() => { })
   }, [fromOnboarding, redirectToJobMatchesIfOnboarding])
 
   // ── Initial search on mount / preference change ───────────────────────────
@@ -441,7 +442,7 @@ export function JobSearchClient({
 
     const hasCachedData =
       !fromOnboarding &&
-      loadCachedResults(preferences.jobKeyword, preferences.experienceLevel) !== null
+      loadCachedResults(activeKeyword, preferences.experienceLevel) !== null
 
     const run = async () => {
       if (hasCachedData) {
@@ -482,8 +483,8 @@ export function JobSearchClient({
         esRef.current = null
       }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preferences.jobKeyword, preferences.experienceLevel, fromOnboarding])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKeyword, preferences.experienceLevel, fromOnboarding])
 
   const handleLoadMore = () => {
     if (results) streamSearch(results.offset + results.limit)
@@ -535,9 +536,8 @@ export function JobSearchClient({
             {SEARCH_PHASES.map((_, i) => (
               <div
                 key={i}
-                className={`h-2 rounded-full transition-all duration-500 ${
-                  i <= searchPhase ? "w-8 bg-blue-500" : "w-2 bg-gray-200"
-                }`}
+                className={`h-2 rounded-full transition-all duration-500 ${i <= searchPhase ? "w-8 bg-blue-500" : "w-2 bg-gray-200"
+                  }`}
               />
             ))}
           </div>
@@ -565,19 +565,38 @@ export function JobSearchClient({
   // ── Results view ───────────────────────────────────────────────────────────
   return (
     <div
-      className={`space-y-6 ${
-        showResults ? "animate-in fade-in slide-in-from-bottom-4 duration-500" : "opacity-0"
-      }`}
+      className={`space-y-6 ${showResults ? "animate-in fade-in slide-in-from-bottom-4 duration-500" : "opacity-0"
+        }`}
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Job Results</h1>
           <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-500">
-            <span className="flex items-center gap-1.5">
-              <Search className="w-4 h-4" />
-              {preferences.jobKeyword}
-            </span>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && searchInput.trim()) {
+                    setActiveKeyword(searchInput.trim())
+                  }
+                }}
+                placeholder="e.g. React Developer, Frontend, Full Stack"
+                className="text-sm border border-gray-200 rounded-lg px-3 py-1.5 w-72 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+              />
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (searchInput.trim()) setActiveKeyword(searchInput.trim())
+                }}
+                disabled={loading || refreshing}
+              >
+                <Search className="w-4 h-4" />
+              </Button>
+            </div>
             {preferences.experienceLevel && (
               <Badge variant="secondary" className="text-xs">
                 {EXPERIENCE_LABELS[preferences.experienceLevel] || preferences.experienceLevel}
@@ -641,19 +660,18 @@ export function JobSearchClient({
         <div className="flex items-center gap-2">
           <Badge
             variant="outline"
-            className={`text-xs ${
-              searchMode === "hybrid"
-                ? "border-purple-200 text-purple-700 bg-purple-50"
-                : searchMode === "semantic"
+            className={`text-xs ${searchMode === "hybrid"
+              ? "border-purple-200 text-purple-700 bg-purple-50"
+              : searchMode === "semantic"
                 ? "border-blue-200 text-blue-700 bg-blue-50"
                 : "border-gray-200 text-gray-600"
-            }`}
+              }`}
           >
             {searchMode === "hybrid"
               ? "⚡ Hybrid search"
               : searchMode === "semantic"
-              ? "✨ AI semantic"
-              : "🔍 Keyword search"}
+                ? "✨ AI semantic"
+                : "🔍 Keyword search"}
           </Badge>
         </div>
       )}
